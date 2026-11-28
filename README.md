@@ -36,8 +36,8 @@
 [BRAT](https://github.com/TfTHacker/obsidian42-brat)을 쓰면 이 저장소에서 자동으로 받아 설치하고, 새 버전이 나오면 업데이트 알림도 받습니다.
 
 1. 옵시디언 **설정 → 커뮤니티 플러그인**에서 `BRAT` 검색 → 설치 → 활성화
-2. 명령 팔레트(`Cmd/Ctrl + P`) → **`BRAT: Add a beta plugin for testing`**
-3. 입력란에 **`ai4pastor/a4p-sermon-desk`** 입력 → **Add Plugin**
+2. 명령 팔레트(`Cmd/Ctrl + P`) → **`BRAT: Plugins: Add a beta plugin for testing (with or without version)`** (BRAT 설정 탭의 **Add beta plugin** 단추도 같은 창을 엽니다)
+3. 입력란에 **`ai4pastor/a4p-sermon-desk`** 입력 → 판은 **Latest version** 그대로, **Enable after installing the plugin** 체크 → **Add plugin**
 4. **설정 → 커뮤니티 플러그인**에서 **A4P Sermon Desk**가 켜져 있는지 확인
 
 이후 새 버전이 릴리스되면 BRAT이 자동으로 업데이트합니다.
