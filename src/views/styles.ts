@@ -179,6 +179,7 @@ export const WR_STYLES = `
 }
 .wr-filter-view {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
 	padding-top: 8px;
@@ -186,6 +187,22 @@ export const WR_STYLES = `
 }
 .wr-filter-view .wr-chip-toggle {
 	margin-left: auto;
+}
+/* 글자 크기(− 100% +) — 좁으면 통째로 다음 줄로 */
+.wr-tb-group-font {
+	flex: 0 0 auto;
+	flex-wrap: nowrap;
+}
+.wr-root .wr-seg-sm > .wr-seg-btn.wr-font-value {
+	min-width: 50px;
+	font-variant-numeric: tabular-nums;
+}
+.wr-root .wr-seg-sm > .wr-seg-btn:disabled,
+.wr-root .wr-seg-sm > .wr-seg-btn:disabled:hover {
+	background: transparent;
+	color: var(--text-faint);
+	opacity: 0.5;
+	cursor: default;
 }
 .wr-status-row {
 	display: flex;
@@ -341,6 +358,8 @@ export const WR_STYLES = `
 }
 .wr-hidden { display: none !important; }
 .wr-card {
+	/* 패널 '글자' 배율(RecallView가 .wr-mount에 건다) — 카드만 키워 목록 틀·고정 칸 손잡이 계산은 그대로 */
+	zoom: var(--wr-result-zoom, 1);
 	position: relative;
 	padding: 10px 12px 10px 16px;
 	border: 1px solid var(--background-modifier-border);

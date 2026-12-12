@@ -343,6 +343,31 @@ describe("normalizeSettings", () => {
 		expect(legacy?.resultCount).toBe(10);
 	});
 
+	it("resultFontScale — 기본 100, 90~150의 10 단위만 허용, 그 외·누락은 100 (마이그레이션 포함)", () => {
+		expect(DEFAULT_SETTINGS.resultFontScale).toBe(100);
+		expect(
+			normalizeSettings(settingsWith({ resultFontScale: 90 })).resultFontScale,
+		).toBe(90);
+		expect(
+			normalizeSettings(settingsWith({ resultFontScale: 150 }))
+				.resultFontScale,
+		).toBe(150);
+		for (const bad of [80, 115, 160, "120", undefined]) {
+			expect(
+				normalizeSettings(settingsWith({ resultFontScale: bad as never }))
+					.resultFontScale,
+			).toBe(100);
+		}
+		const flat = migrateToFlat({
+			settingsVersion: 1,
+			categories: [],
+			folders: [],
+		});
+		expect(flat?.resultFontScale).toBe(100);
+		const legacy = migrateLegacySettings({ folderWeights: [] });
+		expect(legacy?.resultFontScale).toBe(100);
+	});
+
 	it("protectedTerms — 기본 [], 문자열 배열만 유지, 마이그레이션은 []", () => {
 		expect(DEFAULT_SETTINGS.protectedTerms).toEqual([]);
 		expect(

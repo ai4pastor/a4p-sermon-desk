@@ -14,10 +14,13 @@ import type {
 	GroupId,
 	InsertMode,
 	ResultCount,
+	ResultFontScale,
 	WeightedRecallSettings,
 } from "../settings";
 import {
+	DEFAULT_RESULT_FONT_SCALE,
 	RESULT_COUNTS,
+	RESULT_FONT_SCALES,
 	getActiveLexicons,
 	getActiveProfile,
 	makeWeightResolver,
@@ -144,6 +147,8 @@ export class RecallView extends ItemView {
 	private themeGroupEl: HTMLElement | null = null;
 	private insertGroupEl: HTMLElement | null = null;
 	private countGroupEl: HTMLElement | null = null;
+	/** 글자 크기 칩(− 100% +) — 결과 카드만 확대·축소. */
+	private fontGroupEl: HTMLElement | null = null;
 	/** 🔬 분석 토글 칩 — onOpen에서 1회 생성, updateAnalysisUI가 상태만 갱신. */
 	private analysisChipEl: HTMLButtonElement | null = null;
 	/** 🔬 분석 켬일 때 결과 위에 뜨는 쿼리 요약 한 줄. */
@@ -281,6 +286,10 @@ export class RecallView extends ItemView {
 			cls: "wr-tb-group wr-tb-group-count",
 		});
 		this.updateResultCountUI();
+		// 채움·적용은 mountEl을 만든 뒤 updateResultFontScaleUI가 한다(카드 배율을 mountEl에 건다).
+		this.fontGroupEl = viewRow.createDiv({
+			cls: "wr-tb-group wr-tb-group-font",
+		});
 		this.analysisChipEl = viewRow.createEl("button", {
 			cls: "wr-chip wr-chip-toggle",
 		});
@@ -310,6 +319,7 @@ export class RecallView extends ItemView {
 			cls: "wr-query-summary wr-hidden",
 		});
 		this.mountEl = root.createDiv({ cls: "wr-mount" });
+		this.updateResultFontScaleUI();
 		this.chatMountEl = root.createDiv({
 			cls: "wr-chat-mount wr-hidden",
 		});
@@ -549,6 +559,60 @@ export class RecallView extends ItemView {
 		this.updateResultCountUI();
 		// 결과는 검색 시점에 잘려 있으므로 재검색(캐시 히트 → API 0).
 		this.rerunLastSearch();
+	}
+
+	/**
+	 * 글자 크기 칩(글자 − 100% +) 재구성 + 결과 카드에 배율 적용.
+	 * 배율은 mountEl의 CSS 변수로 걸고 .wr-card가 zoom으로 받는다 — 재검색·다시 그리기 없음.
+	 */
+	updateResultFontScaleUI(): void {
+		const scale = this.host.settings.resultFontScale;
+		this.mountEl?.style.setProperty("--wr-result-zoom", String(scale / 100));
+		const group = this.fontGroupEl;
+		if (!group) return;
+		group.empty();
+		group.createSpan({ text: "글자", cls: "wr-row-label" });
+		const seg = group.createDiv({ cls: "wr-seg wr-seg-sm" });
+		const idx = RESULT_FONT_SCALES.indexOf(scale);
+		const smaller = seg.createEl("button", { cls: "wr-seg-btn" });
+		setIcon(smaller, "minus");
+		smaller.setAttr("title", "검색 결과 글자 작게");
+		smaller.disabled = idx <= 0;
+		smaller.addEventListener("click", () => this.stepResultFontScale(-1));
+		const value = seg.createEl("button", {
+			text: `${scale}%`,
+			cls: "wr-seg-btn wr-font-value",
+		});
+		value.setAttr(
+			"title",
+			scale === DEFAULT_RESULT_FONT_SCALE
+				? "검색 결과 글자 크기 — 기본 100%"
+				: "누르면 기본 크기(100%)로 돌아갑니다",
+		);
+		value.addEventListener("click", () => {
+			void this.setResultFontScale(DEFAULT_RESULT_FONT_SCALE);
+		});
+		const larger = seg.createEl("button", { cls: "wr-seg-btn" });
+		setIcon(larger, "plus");
+		larger.setAttr("title", "검색 결과 글자 크게");
+		larger.disabled = idx >= RESULT_FONT_SCALES.length - 1;
+		larger.addEventListener("click", () => this.stepResultFontScale(1));
+	}
+
+	/** 누른 때의 설정값에서 한 칸씩 — 빠르게 여러 번 눌러도 누른 만큼 움직이게. */
+	private stepResultFontScale(dir: -1 | 1): void {
+		const idx = RESULT_FONT_SCALES.indexOf(
+			this.host.settings.resultFontScale,
+		);
+		const next = RESULT_FONT_SCALES[idx + dir];
+		if (next !== undefined) void this.setResultFontScale(next);
+	}
+
+	private async setResultFontScale(n: ResultFontScale): Promise<void> {
+		if (this.host.settings.resultFontScale === n) return;
+		this.host.settings.resultFontScale = n;
+		this.updateResultFontScaleUI();
+		await this.host.saveSettings();
 	}
 
 	/** 현재 설정의 결과 개수. 후보(topN·candidateK)는 dedupe 손실을 감안해 3배로 뽑는다. */

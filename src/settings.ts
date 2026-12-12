@@ -34,6 +34,17 @@ export function normalizeResultCount(v: unknown): ResultCount {
 		: DEFAULT_RESULT_COUNT;
 }
 
+/** 검색 결과 카드 글자 크기(%). 패널 '글자' −/+ 에서만 바꾼다(설정 창에는 없음). */
+export const RESULT_FONT_SCALES = [90, 100, 110, 120, 130, 140, 150] as const;
+export type ResultFontScale = (typeof RESULT_FONT_SCALES)[number];
+export const DEFAULT_RESULT_FONT_SCALE: ResultFontScale = 100;
+
+export function normalizeResultFontScale(v: unknown): ResultFontScale {
+	return (RESULT_FONT_SCALES as readonly number[]).includes(v as number)
+		? (v as ResultFontScale)
+		: DEFAULT_RESULT_FONT_SCALE;
+}
+
 export function clampChatTopK(v: unknown): number {
 	const n = typeof v === "number" && Number.isFinite(v) ? Math.round(v) : DEFAULT_CHAT_TOP_K;
 	return Math.max(CHAT_TOP_K_MIN, Math.min(CHAT_TOP_K_MAX, n));
@@ -122,6 +133,8 @@ export interface WeightedRecallSettings {
 	showAnalysis: boolean;
 	/** 검색 결과 카드 개수(10/20/50). 채팅 참고 자료 수(chatTopK)와는 별개. */
 	resultCount: ResultCount;
+	/** 검색 결과 카드 글자 크기(%, 90~150). 카드만 확대·축소 — 헤더·채팅은 그대로. */
+	resultFontScale: ResultFontScale;
 	/** 형태소 보호 단어(직접 추가분). 어휘 사전의 키워드·동의어는 자동 포함. */
 	protectedTerms: string[];
 	relevanceThreshold: number;
@@ -192,6 +205,7 @@ export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	autoSearch: false,
 	showAnalysis: false,
 	resultCount: DEFAULT_RESULT_COUNT,
+	resultFontScale: DEFAULT_RESULT_FONT_SCALE,
 	protectedTerms: [],
 	relevanceThreshold: 10,
 	lexicons: [],
@@ -356,6 +370,7 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 		autoSearch: d.autoSearch === true,
 		showAnalysis: false,
 		resultCount: DEFAULT_RESULT_COUNT,
+		resultFontScale: DEFAULT_RESULT_FONT_SCALE,
 		protectedTerms: [],
 		relevanceThreshold: clampThreshold(d.relevanceThreshold),
 		lexicons: legacyDoctrineLexicons(d),
@@ -403,6 +418,7 @@ export function migrateLegacySettings(
 		autoSearch: false,
 		showAnalysis: false,
 		resultCount: DEFAULT_RESULT_COUNT,
+		resultFontScale: DEFAULT_RESULT_FONT_SCALE,
 		protectedTerms: [],
 		relevanceThreshold: 10,
 		lexicons: [],
@@ -556,6 +572,7 @@ export function normalizeSettings(
 		autoSearch: settings.autoSearch === true,
 		showAnalysis: settings.showAnalysis === true,
 		resultCount: normalizeResultCount(settings.resultCount),
+		resultFontScale: normalizeResultFontScale(settings.resultFontScale),
 		protectedTerms: filterStrings(settings.protectedTerms),
 		relevanceThreshold: clampThreshold(settings.relevanceThreshold),
 		lexicons,
