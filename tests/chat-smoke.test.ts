@@ -59,7 +59,7 @@ describe("chatComplete 스모크 (실제 API)", () => {
 				buildContextBlock(hits),
 				"한국 개신교 목회자의 설교 준비를 돕는 조수",
 			);
-			const answer = await chatComplete(messages, "gpt-5-mini", API_KEY);
+			const answer = await chatComplete(messages, "gpt-6-luna", API_KEY);
 			console.log("\n=== 스모크 테스트 답변 ===\n" + answer + "\n");
 			expect(answer.length).toBeGreaterThan(30);
 			// 한국어 답변인지 (한글 포함)

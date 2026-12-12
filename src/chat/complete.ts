@@ -47,11 +47,9 @@ async function requestOnce(
 				model,
 				messages,
 				max_completion_tokens: MAX_COMPLETION_TOKENS,
-				// gpt-5 계열은 reasoning 지연이 크므로 낮춰 채팅 응답성 확보.
-				// (temperature는 gpt-5 계열이 비기본값을 거부하므로 보내지 않는다.)
-				...(model.startsWith("gpt-5")
-					? { reasoning_effort: "low" }
-					: {}),
+				// 추론 지연을 낮춰 채팅 응답성 확보. temperature는 gpt-6 계열이 기본값(1)만
+				// 받으므로 보내지 않는다(0.3을 보내면 HTTP 400 — 2026-12-12 실제 호출 확인).
+				reasoning_effort: "low",
 			}),
 			signal: ctrl.signal,
 		});

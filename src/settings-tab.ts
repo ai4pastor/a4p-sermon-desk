@@ -18,17 +18,15 @@ import {
 	DEFAULT_SETTINGS,
 	CHAT_MODELS,
 	type ChatModel,
-	type InsertMode,
 	CHAT_TOP_K_MIN,
 	CHAT_TOP_K_MAX,
 	clampChatTopK,
-	RESULT_COUNTS,
-	normalizeResultCount,
 	GroupId,
 	FolderEntry,
 	parseDoctrineRaw,
 	Lexicon,
 	foldersFingerprint,
+	lexiconIndexFingerprint,
 	getActiveProfile,
 	makeProfileId,
 	makeLexiconId,
@@ -57,11 +55,15 @@ import {
 	lexScope,
 	TAG_SCOPE,
 } from "./db/embeddings";
-import { getMeta, FOLDERS_FP_KEY, PROTECTED_FP_KEY } from "./db/meta";
+import {
+	getMeta,
+	FOLDERS_FP_KEY,
+	DOCTRINE_FP_KEY,
+	PROTECTED_FP_KEY,
+} from "./db/meta";
 import { isCompactAvailable } from "./db/compact";
 import { countUnindexed, scanVault } from "./indexer/scanner";
 import { readRetokenizeProgress } from "./indexer/indexer";
-import { retokenizeEstimate } from "./eta";
 import type { Database } from "sql.js";
 import {
 	deriveProtectedTerms,
@@ -82,23 +84,53 @@ const LARGE_INDEX_BYTES = 200 * 1048576;
 const COMPACT_MIN_FREE_BYTES = 10 * 1048576;
 const COMPACT_MIN_FREE_RATIO = 0.2;
 
+// 그룹 이름은 패널 결과 목록의 구역 이름(내 메모 · 외부 자료)과 같게 둔다.
 const GROUP_META: Record<GroupId, GroupMeta> = {
 	internal: {
 		icon: "📝",
-		title: "내부 자료",
-		desc: "직접 작성하거나 정리해 둔 메모. 검색 결과 상단(2/3 영역)에 표시됩니다.",
+		title: "내 메모",
+		desc: "직접 쓴 설교·묵상·메모. 결과 위쪽(2/3)에 나옵니다.",
 	},
 	external: {
 		icon: "🔗",
 		title: "외부 자료",
-		desc: "스크랩·인박스 등 외부에서 들어온 가공 안 된 자료. 하단(1/3 영역)에 표시됩니다.",
+		desc: "스크랩처럼 밖에서 가져온 글. 결과 아래쪽(1/3)에 나옵니다.",
 	},
 };
+
+type TabId = "basic" | "features" | "boost" | "manage";
+
+const TABS: { id: TabId; label: string }[] = [
+	{ id: "basic", label: "기본" },
+	{ id: "features", label: "기능" },
+	{ id: "boost", label: "검색 강화" },
+	{ id: "manage", label: "관리" },
+];
+
+const REINDEX_TOOLTIP =
+	"새로 쓰거나 고친 노트만 다시 읽고, 사라진 노트의 색인은 정리합니다. 폴더·어휘 사전·보호 단어 변경도 함께 반영합니다. 처음이거나 업그레이드 직후엔 자동으로 전체를 다시 만듭니다.";
+
+const count = (n: number) => n.toLocaleString("ko-KR");
+const mb = (b: number) => (b / 1048576).toFixed(1);
+const dbNum = (db: Database, sql: string) =>
+	Number(db.exec(sql)[0]?.values[0]?.[0] ?? 0);
+
+function agoText(ts: number): string {
+	if (!ts) return "";
+	const diffSec = Math.floor((Date.now() - ts) / 1000);
+	if (diffSec < 60) return "방금 전";
+	if (diffSec < 3600) return `${Math.floor(diffSec / 60)}분 전`;
+	if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}시간 전`;
+	const d = new Date(ts);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 export class WeightedRecallSettingTab extends PluginSettingTab {
 	plugin: WeightedRecallPlugin;
 	/** 탭이 열려 있는지 — 색인을 다 불러왔을 때 다시 그릴지 판단한다. */
 	private shown = false;
+	/** 지금 보고 있는 탭 — 다시 그려도 같은 탭에 머문다. */
+	private tab: TabId = "basic";
 
 	constructor(app: App, plugin: WeightedRecallPlugin) {
 		super(app, plugin);
@@ -107,6 +139,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 
 	hide(): void {
 		this.shown = false;
+		this.tab = "basic";
 		super.hide();
 	}
 
@@ -118,108 +151,193 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	display(): void {
 		this.shown = true;
 		const { containerEl } = this;
+		// 폴더 추가·삭제처럼 같은 탭을 다시 그릴 때 보던 자리를 지킨다(탭을 바꾸면 맨 위로)
+		const keepScroll =
+			containerEl.dataset.wrTab === this.tab ? containerEl.scrollTop : 0;
+		containerEl.dataset.wrTab = this.tab;
 		containerEl.empty();
 
 		containerEl.createEl("h2", { text: "A4P Sermon Desk" });
 
-		this.renderApiKey(containerEl);
-		this.renderOnboarding(containerEl);
+		const bar = containerEl.createDiv({ cls: "wr-tabs" });
+		for (const t of TABS) {
+			const btn = bar.createEl("button", { text: t.label, cls: "wr-tab" });
+			btn.dataset.tab = t.id;
+			if (t.id === this.tab) btn.addClass("is-active");
+			btn.addEventListener("click", () => {
+				this.tab = t.id;
+				this.display();
+			});
+		}
 
-		containerEl.createEl("h3", { text: "📂 검색 대상 폴더 (필수)" });
-		containerEl.createEl("p", {
-			text: "내부/외부 두 그룹에 폴더를 넣고, 각 폴더의 중요도를 0~10점으로 정하세요. 점수가 높을수록 검색 결과 위로 올라옵니다. 0점이면 그 폴더는 검색에서 빠집니다.",
-			cls: "setting-item-description",
-		});
-
-		this.renderSyncBanner(containerEl);
-		this.renderProfiles(containerEl);
-		this.renderGroup(containerEl, "internal");
-		this.renderGroup(containerEl, "external");
-		this.renderExcludedFolders(containerEl);
-
-		containerEl.createEl("h3", { text: "📚 어휘 사전(렉시콘)" });
-		containerEl.createEl("p", {
-			text: "선택 사항입니다. 분야별 키워드 사전을 등록하면 태그 검색이 키워드·동의어·의미가 가까운 키까지 잡아냅니다. 사전마다 ① 키워드 분석 → ② 동의어 생성 → ③ 키워드 임베딩 순서로 설정하세요. 어떤 테마가 어떤 사전을 쓸지는 위 ‘🎨 테마 프로파일’에서 고릅니다. 쓰지 않으면 건너뛰어도 검색은 됩니다.",
-			cls: "setting-item-description",
-		});
-		this.renderLexicons(containerEl);
-		this.renderTagEmbeddings(containerEl);
-		this.renderProtectedTerms(containerEl);
-
-		this.renderChat(containerEl);
-		this.renderInsert(containerEl);
-		this.renderIdeaMemo(containerEl);
-		this.renderPerformance(containerEl);
-		this.renderResetButton(containerEl);
+		const body = containerEl.createDiv();
+		switch (this.tab) {
+			case "basic":
+				this.renderStatus(body);
+				this.renderApiKey(body);
+				this.renderFolders(body);
+				break;
+			case "features":
+				this.renderSearch(body);
+				this.renderChat(body);
+				this.renderIdeaMemo(body);
+				break;
+			case "boost":
+				this.renderLexicons(body);
+				this.renderTagEmbeddings(body);
+				this.renderProtectedTerms(body);
+				break;
+			case "manage":
+				this.renderIndexAdmin(body);
+				this.renderReset(body);
+				break;
+		}
+		containerEl.scrollTop = keepScroll;
 	}
 
-	private renderOnboarding(containerEl: HTMLElement): void {
-		const db = this.plugin.db;
-		const folderCount = this.plugin.settings.folders.length;
-		let chunks = 0;
-		if (db) {
-			const row = db.exec("SELECT COUNT(*) FROM chunks")[0];
-			chunks = row ? Number(row.values[0][0]) : 0;
+	/** 구역 제목 + 한 줄 설명. */
+	private heading(el: HTMLElement, name: string, desc?: string): void {
+		const h = new Setting(el).setName(name).setHeading();
+		if (desc) h.setDesc(desc);
+	}
+
+	// ───────────────────────── 기본 ─────────────────────────
+
+	/** 상태 카드 — 지금 할 일 한 가지와 그때 권하는 버튼 하나. 안내와 강조는 같은 판정을 쓴다. */
+	private renderStatus(el: HTMLElement): void {
+		const plugin = this.plugin;
+		const s = plugin.settings;
+		const db = plugin.db;
+		const card = el.createDiv({ cls: "wr-status" });
+		const textEl = card.createDiv({ cls: "wr-status-text" });
+		const say = (
+			kind: "ok" | "todo" | "warn",
+			title: string,
+			detail: string,
+		) => {
+			card.addClass(`is-${kind}`);
+			textEl.createDiv({ cls: "wr-status-title", text: title });
+			textEl.createDiv({ cls: "wr-status-detail", text: detail });
+		};
+
+		if (s.folders.length === 0) {
+			say(
+				"todo",
+				"① 먼저 검색할 폴더를 추가하세요",
+				"아래 ‘📂 검색할 폴더’에 설교·묵상 폴더를 넣으면 다음 할 일이 여기에 나옵니다.",
+			);
+			return;
 		}
-		const inSync = db
-			? getMeta(db, FOLDERS_FP_KEY) ===
-				foldersFingerprint(this.plugin.settings)
-			: false;
+		if (!db) {
+			// 지연 로드 중 — 다 불러오면 main이 refreshIfShown으로 다시 그린다
+			if (plugin.dbStatus === "failed") {
+				say(
+					"warn",
+					"⚠️ 색인 파일을 불러오지 못했습니다",
+					"옵시디언을 다시 시작해 보세요.",
+				);
+			} else {
+				say(
+					"todo",
+					"⏳ 색인 파일을 불러오는 중입니다",
+					"다 불러오면 이 화면이 저절로 바뀝니다.",
+				);
+			}
+			return;
+		}
 
-		const box = containerEl.createDiv({ cls: "wr-sync-banner" });
-		box.createEl("p", {
-			text: "🚀 시작하기 — 이 순서대로 하세요",
-			cls: "wr-onboarding-title",
-		});
+		const scopePaths = scanVault(this.app, s).map((r) => r.path);
+		const notes = dbNum(db, "SELECT COUNT(*) FROM notes");
+		// 범위에 있지만 색인에 없는 노트 — 새로 쓴 노트, 다시 살린 폴더, 새로 넣은 폴더
+		const missing = countUnindexed(db, scopePaths);
+		const foldersChanged =
+			getMeta(db, FOLDERS_FP_KEY) !== foldersFingerprint(s);
+		const lexChanged =
+			(getMeta(db, DOCTRINE_FP_KEY) ?? "") !== lexiconIndexFingerprint(s);
+		const protectedChanged =
+			getMeta(db, PROTECTED_FP_KEY) !== plugin.protectedFp();
 
-		let now: string;
-		if (folderCount === 0) {
-			now =
-				"▶ 지금 할 일: 아래 ‘📂 검색 대상 폴더’에서 내 설교·묵상 폴더를 먼저 추가하세요.";
-		} else if (!db) {
-			now =
-				this.plugin.dbStatus === "failed"
-					? "⚠️ 색인 파일을 불러오지 못했습니다. 옵시디언을 다시 시작해 보세요."
-					: "⏳ 색인 파일을 불러오는 중입니다. 잠시 기다려 주세요.";
-		} else if (chunks === 0 || !inSync) {
-			now =
-				"▶ 지금 할 일: ‘📂 검색 대상 폴더’의 [재색인 (변경분만)] 버튼을 누르세요. (처음엔 전체를 읽어 들여 몇 분 걸릴 수 있습니다)";
+		let recommend = false;
+		if (notes === 0) {
+			say(
+				"todo",
+				"② [색인 업데이트]를 눌러 노트를 읽어 들이세요",
+				`폴더의 노트 ${count(scopePaths.length)}개를 읽습니다. 처음에는 몇 분쯤 걸리고, 노트가 많으면 더 오래 걸립니다.`,
+			);
+			recommend = true;
+		} else if (missing > 0 || foldersChanged || lexChanged || protectedChanged) {
+			const why: string[] = [];
+			if (missing > 0) why.push(`아직 읽지 않은 노트 ${count(missing)}개`);
+			if (foldersChanged) why.push("폴더 설정 변경");
+			if (lexChanged) why.push("어휘 사전 변경");
+			if (protectedChanged) why.push("보호 단어 변경");
+			say(
+				"warn",
+				"⚠️ [색인 업데이트]가 필요합니다",
+				`${why.join(" · ")} — 버튼을 눌러야 검색에 반영됩니다.`,
+			);
+			recommend = true;
 		} else {
-			now =
-				"✅ 검색 준비 완료! 노트에서 텍스트를 선택하고 우클릭 → ‘선택 텍스트로 참고자료 검색’을 누르면 관련 자료가 옆 패널에 추천됩니다. (패널 열기: 명령 팔레트 → ‘설교 준비 데스크 열기’)";
+			say(
+				"ok",
+				"✅ 검색 준비 완료",
+				`노트 ${count(notes)}개를 찾을 수 있습니다. 문장을 선택하고 우클릭 → ‘선택 텍스트로 참고자료 검색’을 누르세요. 노트를 새로 쓰거나 고친 뒤에는 [색인 업데이트]를 눌러 주세요.`,
+			);
 		}
-		box.createEl("p", { text: now, cls: "setting-item-description" });
 
-		const ol = box.createEl("ol", { cls: "wr-onboarding-steps" });
-		ol.createEl("li", {
-			text: "검색할 폴더 추가 — 아래 ‘📂 검색 대상 폴더’ (필수)",
-		});
-		ol.createEl("li", {
-			text: "[재색인 (변경분만)] 누르기 — 폴더를 정한 뒤 한 번 (필수)",
-		});
-		box.createEl("p", {
-			text: "※ 문장 의미로 찾는 ‘의미 검색’을 쓰려면 위 ‘🔑 OpenAI API 키’도 입력하세요(없으면 태그 검색만 됩니다). 태그 검색을 더 정확하게 하려면 아래 ‘📚 어휘 사전’을 나중에 설정하세요.",
-			cls: "setting-item-description",
-		});
+		if (!s.openaiApiKey.trim()) {
+			textEl.createDiv({
+				cls: "wr-status-detail",
+				text: "ℹ️ OpenAI API 키가 없어 태그 검색만 됩니다. 의미 검색·채팅을 쓰려면 아래에 키를 넣으세요.",
+			});
+		}
+
+		const sizeBytes =
+			dbNum(db, "PRAGMA page_count") * dbNum(db, "PRAGMA page_size");
+		const warnings: string[] = [];
+		if (scopePaths.length >= LARGE_SCOPE_NOTES) {
+			warnings.push(
+				`검색할 노트가 ${count(scopePaths.length)}개라 처음 색인에 몇 시간이 걸릴 수 있습니다.`,
+			);
+		}
+		if (sizeBytes >= LARGE_INDEX_BYTES) {
+			warnings.push(
+				`색인이 ${mb(sizeBytes)}MB라 옵시디언을 켤 때와 검색할 때 메모리를 많이 씁니다.`,
+			);
+		}
+		if (warnings.length > 0) {
+			textEl.createDiv({
+				cls: "wr-status-detail",
+				text: `⚠️ ${warnings.join(" ")} 설교 준비에 쓰는 폴더만 남기고 [색인 업데이트]를 누르세요${isCompactAvailable() ? ". 그다음 ‘관리’ 탭의 [색인 압축]을 누르면 파일도 줄어듭니다." : "."}`,
+			});
+		}
+
+		const btn = new ButtonComponent(card)
+			.setButtonText("색인 업데이트")
+			.setTooltip(REINDEX_TOOLTIP)
+			.onClick(async () => {
+				btn.setButtonText("색인 업데이트 중…").setDisabled(true);
+				await plugin.runReindex();
+				this.display();
+			});
+		if (recommend) btn.setCta();
 	}
 
-	private renderApiKey(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "🔑 OpenAI API 키" });
-		const desc = containerEl.createEl("p", {
-			cls: "setting-item-description",
+	private renderApiKey(el: HTMLElement): void {
+		const desc = createFragment((f) => {
+			f.appendText("의미 검색과 채팅에 씁니다. ");
+			const link = f.createEl("a", {
+				text: "platform.openai.com/api-keys",
+				href: "https://platform.openai.com/api-keys",
+			});
+			link.setAttr("target", "_blank");
+			f.appendText(
+				"에서 발급받습니다. 키는 이 볼트 안에 그대로 저장되니 볼트를 공유할 때 주의하세요.",
+			);
 		});
-		desc.appendText("의미 검색(semantic search)에 사용됩니다. ");
-		const link = desc.createEl("a", {
-			text: "platform.openai.com/api-keys",
-			href: "https://platform.openai.com/api-keys",
-		});
-		link.setAttr("target", "_blank");
-		desc.appendText(
-			" 에서 발급받아 입력하세요. 키는 옵시디언의 data.json에 평문으로 저장됩니다 — 다른 사람과 공유 금지.",
-		);
-
-		new Setting(containerEl)
-			.setName("API 키")
+		new Setting(el)
+			.setName("🔑 OpenAI API 키")
+			.setDesc(desc)
 			.addText((text) => {
 				text.inputEl.type = "password";
 				text.setPlaceholder("sk-...")
@@ -228,7 +346,6 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						this.plugin.settings.openaiApiKey = value.trim();
 						await this.plugin.saveSettings();
 					});
-				text.inputEl.style.width = "100%";
 			})
 			.addExtraButton((btn) => {
 				let visible = false;
@@ -238,1099 +355,29 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						visible = !visible;
 						const input = btn.extraSettingsEl
 							.closest(".setting-item")
-							?.querySelector(
-								"input",
-							) as HTMLInputElement | null;
+							?.querySelector("input") as HTMLInputElement | null;
 						if (input) input.type = visible ? "text" : "password";
 						btn.setIcon(visible ? "eye-off" : "eye");
 					});
 			});
 	}
 
-	/** 🔤 형태소 보호 단어 — garu 오분해 보완. 어휘 사전 키워드·동의어는 자동, 직접 추가 가능. */
-	private renderProtectedTerms(containerEl: HTMLElement): void {
-		const s = this.plugin.settings;
-		containerEl.createEl("h4", { text: "🔤 형태소 보호 단어" });
-		containerEl.createEl("p", {
-			text: "한국어 형태소 분석기가 핵심 단어를 잘못 쪼갤 때가 있습니다(예: '거룩해지는' → '해지'로 분해되어 '거룩'이 사라짐). 여기 등록된 단어는 본문에 나오면 항상 검색어로 살립니다. 어휘 사전의 키워드와 동의어는 자동으로 포함되고, 아래에 단어를 직접 더할 수 있습니다(줄바꿈 또는 쉼표 구분, 공백 없는 한 단어).",
-			cls: "setting-item-description",
-		});
-		const auto = deriveProtectedTerms({
-			lexicons: s.lexicons,
-			protectedTerms: [],
-		}).length;
-		const all = deriveProtectedTerms(s);
-		const countEl = containerEl.createEl("p", {
-			cls: "setting-item-description",
-		});
-		const renderCount = () => {
-			const total = deriveProtectedTerms(this.plugin.settings).length;
-			countEl.setText(
-				`자동 포함 ${auto}개(어휘 사전 키워드·동의어) + 직접 추가 ${this.plugin.settings.protectedTerms.length}개 = 보호 단어 ${total}개`,
-			);
-		};
-		renderCount();
-
-		new Setting(containerEl)
-			.setName("직접 추가할 보호 단어")
-			.setDesc("예: 거룩, 회개, 십자가 — 저장은 자동. 아래 [형태소 색인 다시 계산]을 눌러야 기존 노트 색인에 반영됩니다.")
-			.addTextArea((ta) => {
-				ta.setPlaceholder("거룩\n회개\n십자가")
-					.setValue(s.protectedTerms.join("\n"))
-					.onChange(async (value) => {
-						this.plugin.settings.protectedTerms = parseProtectedInput(value);
-						await this.plugin.saveSettings();
-						renderCount();
-						renderStatus();
-					});
-				ta.inputEl.rows = 4;
-				ta.inputEl.style.width = "100%";
-			});
-
-		const statusEl = containerEl.createEl("p", {
-			cls: "setting-item-description",
-		});
-		let retokenizeBtn: ButtonComponent | null = null;
-		// 안내 문구와 버튼(이름·강조)을 같은 판정으로 — 다시 계산이 필요할 때만 강조한다
-		const renderStatus = () => {
-			const db = this.plugin.db;
-			let chunks = 0;
-			if (db) {
-				const row = db.exec("SELECT COUNT(*) FROM chunks")[0];
-				chunks = row ? Number(row.values[0][0]) : 0;
-			}
-			const count = (n: number) => n.toLocaleString("ko-KR");
-			let text: string;
-			let label = "형태소 색인 다시 계산 (임베딩 유지 · API 비용 0)";
-			let recommend = false;
-			let running = false;
-			if (!db || chunks === 0) {
-				text = "색인이 아직 없습니다 — 재색인 때 보호 단어가 함께 반영됩니다.";
-			} else if (this.plugin.retokenizing) {
-				// 진행 기록이 있어도 '멈춤'이 아니다 — 지금 도는 중
-				text = "⏳ 형태소 색인을 다시 계산하는 중입니다 — 진행과 남은 시간은 오른쪽 위 알림에 보입니다.";
-				label = "재계산 중…";
-				running = true;
-			} else {
-				const fp = this.plugin.protectedFp();
-				const paused = readRetokenizeProgress(db, fp);
-				if (getMeta(db, PROTECTED_FP_KEY) === fp) {
-					text = "✅ 보호 단어가 형태소 색인에 반영되어 있습니다.";
-				} else if (paused) {
-					const left = Math.max(0, chunks - paused.done);
-					text = `⏸ 형태소 색인 재계산이 중간에 멈췄습니다 — 청크 ${count(chunks)}개 중 ${count(paused.done)}개 완료. 아래 버튼을 누르면 남은 ${count(left)}개만 이어서 계산합니다(${retokenizeEstimate(left)}).`;
-					label = `이어서 계산 (남은 ${count(left)}개)`;
-					recommend = true;
-				} else {
-					text = `⚠️ 보호 단어가 색인과 다릅니다(단어 변경 또는 0.8.0 업그레이드). [형태소 색인 다시 계산]을 한 번 눌러주세요 — 임베딩은 그대로 두므로 API 비용이 없습니다. 청크 ${count(chunks)}개라 ${retokenizeEstimate(chunks)}. 진행 중에 남은 시간이 보이고, 중간에 옵시디언을 꺼도 다시 누르면 이어서 합니다.`;
-					recommend = true;
-				}
-			}
-			statusEl.setText(text);
-			if (retokenizeBtn) {
-				retokenizeBtn.setButtonText(label).setDisabled(running);
-				if (recommend) retokenizeBtn.setCta();
-				else retokenizeBtn.removeCta();
-			}
-		};
-
-		new Setting(containerEl)
-			.setName("형태소 색인 다시 계산")
-			.setDesc(
-				`전체 청크의 검색어 색인만 새 보호 단어 규칙으로 다시 만듭니다(현재 ${all.length}개). 임베딩·노트 데이터는 건드리지 않습니다.`,
-			)
-			.addButton((btn) => {
-				retokenizeBtn = btn;
-				btn.onClick(async () => {
-					btn.setButtonText("재계산 중…").setDisabled(true);
-					await this.plugin.runRetokenize();
-					this.display();
-				});
-			});
-		renderStatus();
-	}
-
-	private renderChat(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "💬 채팅" });
-		containerEl.createEl("p", {
-			text: "데스크의 '채팅' 탭에서 노트를 근거로 질문에 답할 때 사용할 모델입니다. 위 OpenAI API 키가 필요하며, 질문 1회당 소액의 API 비용이 발생합니다.",
-			cls: "setting-item-description",
-		});
-		new Setting(containerEl)
-			.setName("채팅 모델")
-			.setDesc(
-				"gpt-5-mini(기본): 답변 품질이 좋고 질문당 약 3~5원. gpt-4o-mini: 가장 저렴(약 1~2원)하고 빠르지만 종합 능력은 다소 낮음.",
-			)
-			.addDropdown((dropdown) => {
-				for (const m of CHAT_MODELS) dropdown.addOption(m, m);
-				dropdown
-					.setValue(this.plugin.settings.chatModel)
-					.onChange(async (value) => {
-						this.plugin.settings.chatModel = value as ChatModel;
-						await this.plugin.saveSettings();
-					});
-			});
-		new Setting(containerEl)
-			.setName("참고 자료 개수")
-			.setDesc(
-				"답변할 때 노트에서 가져올 자료(구획) 최대 개수입니다. 많을수록 답변이 풍부해지지만 API 비용이 비례해서 조금 늘고 응답이 약간 느려집니다. 기본 15.",
-			)
-			.addSlider((slider) => {
-				slider
-					.setLimits(CHAT_TOP_K_MIN, CHAT_TOP_K_MAX, 1)
-					.setValue(this.plugin.settings.chatTopK)
-					.setDynamicTooltip()
-					.onChange(async (value) => {
-						this.plugin.settings.chatTopK = clampChatTopK(value);
-						await this.plugin.saveSettings();
-					});
-			});
-	}
-
-	private renderInsert(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "📎 결과 표시·삽입" });
-		new Setting(containerEl)
-			.setName("검색 결과를 노트에 넣는 방식")
-			.setDesc(
-				"링크(기본): 카드를 드래그하거나 삽입 버튼을 누르면 위키링크만 들어갑니다. 콜아웃: 매칭된 문단이 접기 가능한 인용 콜아웃으로 통째로 들어가며, 제목 줄에 링크가 있어 백링크·그래프는 그대로 유지됩니다. 데스크 패널의 '삽입' 칩으로도 바꿀 수 있고, Option(Alt)을 누른 채 드래그·클릭하면 그 한 번만 반대 방식으로 들어갑니다.",
-			)
-			.addDropdown((dropdown) => {
-				dropdown.addOption("link", "🔗 링크");
-				dropdown.addOption("callout", "💬 콜아웃");
-				dropdown
-					.setValue(this.plugin.settings.insertMode)
-					.onChange(async (value) => {
-						this.plugin.settings.insertMode = value as InsertMode;
-						await this.plugin.saveSettings();
-						this.plugin.refreshRecallViewsUI();
-					});
-			});
-		new Setting(containerEl)
-			.setName("검색 결과 개수")
-			.setDesc(
-				"의미·태그 검색에서 패널에 표시할 결과 카드 최대 개수입니다(내 메모·외부 자료 합산). 기본 10. 데스크 패널의 '결과' 칩으로도 바꿀 수 있으며, 바꾸면 같은 문단으로 즉시 재검색합니다(추가 API 비용 없음). 채팅의 '참고 자료 개수'와는 별개입니다.",
-			)
-			.addDropdown((dropdown) => {
-				for (const n of RESULT_COUNTS) dropdown.addOption(String(n), `${n}개`);
-				dropdown
-					.setValue(String(this.plugin.settings.resultCount))
-					.onChange(async (value) => {
-						this.plugin.settings.resultCount = normalizeResultCount(
-							Number(value),
-						);
-						await this.plugin.saveSettings();
-						this.plugin.refreshRecallViewsUI();
-						this.plugin.rerunRecallViewsSearch();
-					});
-			});
-		new Setting(containerEl)
-			.setName("🔬 검색 근거 분석 표시")
-			.setDesc(
-				"각 결과 카드에 점수 구성 막대(어휘·의미 비율, 가중치·제목·포함률 배율)와 '왜 이 결과?' 상세를 표시합니다. 시연·점검용이며, 기본은 꺼짐입니다. 데스크 패널의 '🔬 분석' 칩으로도 켜고 끌 수 있습니다.",
-			)
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.plugin.settings.showAnalysis)
-					.onChange(async (value) => {
-						this.plugin.settings.showAnalysis = value;
-						await this.plugin.saveSettings();
-						this.plugin.refreshRecallViewsUI();
-					});
-			});
-	}
-
-	private renderIdeaMemo(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "💡 아이디어 메모" });
-		containerEl.createEl("p", {
-			text: "본문에서 문장을 선택하고 우클릭 → ‘아이디어 메모로 생성하기’. 아래 폴더에 선택 내용을 인용 콜아웃 + 원본 링크로 담고 그 아래 ‘## 내 생각’ 섹션을 붙인 새 노트를 만들어 새 탭에 엽니다. 원본 노트는 바뀌지 않습니다. 명령 팔레트의 ‘선택 텍스트로 아이디어 메모 생성’에 단축키를 붙일 수도 있습니다.",
-			cls: "setting-item-description",
-		});
-
-		new Setting(containerEl)
-			.setName("메모를 저장할 폴더")
-			.setDesc(
-				"비워 두면 동작하지 않고 안내만 표시합니다. 폴더는 미리 만들어 두세요 — 플러그인은 폴더를 만들지 않습니다.",
-			)
-			.addText((text) => {
-				text.setPlaceholder("폴더 경로 입력...")
-					.setValue(this.plugin.settings.ideaMemoFolder)
-					.onChange(async (value) => {
-						this.plugin.settings.ideaMemoFolder = value.trim();
-						await this.plugin.saveSettings();
-					});
-				new FolderSuggest(this.app, text.inputEl);
-			})
-			.addButton((btn: ButtonComponent) => {
-				btn.setButtonText("검증").onClick(() => renderFolderStatus());
-			});
-		const folderStatus = containerEl.createEl("p", {
-			cls: "setting-item-description",
-		});
-		const renderFolderStatus = () => {
-			const raw = this.plugin.settings.ideaMemoFolder.trim();
-			if (!raw) {
-				folderStatus.setText(
-					"폴더가 비어 있습니다 — 우클릭 메뉴는 안내만 표시합니다.",
-				);
-				return;
-			}
-			const folder = this.app.vault.getAbstractFileByPath(normalizePath(raw));
-			if (!(folder instanceof TFolder)) {
-				folderStatus.setText(
-					`❌ 폴더를 찾을 수 없습니다: ${raw} — 옵시디언에서 먼저 만들어 주세요(플러그인은 폴더를 만들지 않습니다).`,
-				);
-				return;
-			}
-			const count = this.app.vault
-				.getMarkdownFiles()
-				.filter((f) => isUnderFolder(f.path, folder.path)).length;
-			folderStatus.setText(
-				`✅ 폴더 확인: ${folder.path}/ — 노트 ${count}개(하위 폴더 포함)`,
-			);
-		};
-		renderFolderStatus();
-
-		new Setting(containerEl)
-			.setName("생성 후 적용할 Templater 템플릿 (선택)")
-			.setDesc(
-				"비워 두면 적용하지 않습니다. 지정하면 메모를 만들어 연 뒤 Templater의 템플릿 삽입 단축키와 똑같이 그 템플릿을 실행합니다(예: WORD 분류 템플릿). Templater 플러그인이 필요합니다.",
-			)
-			.addText((text) => {
-				text.setPlaceholder("템플릿 .md 경로 입력...")
-					.setValue(this.plugin.settings.ideaMemoTemplate)
-					.onChange(async (value) => {
-						this.plugin.settings.ideaMemoTemplate = value.trim();
-						await this.plugin.saveSettings();
-					});
-				new FileSuggest(
-					this.app,
-					text.inputEl,
-					templaterTemplatesFolder(this.app),
-				);
-			})
-			.addButton((btn: ButtonComponent) => {
-				btn.setButtonText("검증").onClick(() => renderTemplateStatus());
-			});
-		const templateStatus = containerEl.createEl("p", {
-			cls: "setting-item-description",
-		});
-		const renderTemplateStatus = () => {
-			const raw = this.plugin.settings.ideaMemoTemplate.trim();
-			if (!raw) {
-				templateStatus.setText(
-					"템플릿이 비어 있습니다 — 메모만 만들고 템플릿은 실행하지 않습니다.",
-				);
-				return;
-			}
-			const file = this.app.vault.getAbstractFileByPath(normalizePath(raw));
-			const fileMsg =
-				file instanceof TFile && file.extension === "md"
-					? `✅ 템플릿 확인: ${file.path}`
-					: `❌ 템플릿 파일을 찾을 수 없습니다: ${raw}`;
-			const tpMsg = hasTemplater(this.app)
-				? "✅ Templater 사용 가능"
-				: "❌ Templater가 꺼져 있거나 설치되지 않았습니다 — 템플릿 단계는 건너뜁니다";
-			templateStatus.setText(`${fileMsg} · ${tpMsg}`);
-		};
-		renderTemplateStatus();
-
-		new Setting(containerEl)
-			.setName("콜아웃 종류")
-			.setDesc(
-				"선택 텍스트를 감싸는 콜아웃의 종류입니다. 기본 quote. note·info·확장필요 등 옵시디언 콜아웃 이름을 공백·기호 없이 적으세요. 잘못된 값은 quote로 처리합니다.",
-			)
-			.addText((text) => {
-				text.setPlaceholder(DEFAULT_IDEA_CALLOUT)
-					.setValue(this.plugin.settings.ideaMemoCallout)
-					.onChange(async (value) => {
-						this.plugin.settings.ideaMemoCallout = value.trim();
-						await this.plugin.saveSettings();
-					});
-			});
-	}
-
-	private renderPerformance(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "⚡ 성능" });
-		new Setting(containerEl)
-			.setName("실시간 자동 검색")
-			.setDesc(
-				"끄기(기본): 텍스트를 선택하고 우클릭 → ‘선택 텍스트로 참고자료 검색’으로만 검색합니다. 켜기: 노트를 편집하거나 텍스트를 선택할 때마다 자동으로 검색합니다. 검색마다 임베딩 API 호출이 일어날 수 있어 다소 무겁습니다.",
-			)
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.plugin.settings.autoSearch)
-					.onChange(async (value) => {
-						this.plugin.settings.autoSearch = value;
-						await this.plugin.saveSettings();
-						this.plugin.refreshRecallViewsUI();
-					});
-			});
-		new Setting(containerEl)
-			.setName("검색 결과를 미리 펼쳐둘까요? (Eager 렌더)")
-			.setDesc(
-				"끄기(추천·기본): 검색하면 목록이 즉시 뜨고, 카드를 누를 때 그 내용만 잠깐(~0.3초) 불러옵니다. 노트가 많은 분께 좋습니다. 켜기: 검색하자마자 모든 카드 내용을 미리 불러와 펼침이 즉각적이지만, 검색 직후 1~3초 멈칫합니다. 결과를 매번 거의 다 펼쳐보고 컴퓨터가 빠른 분께만 추천합니다.",
-			)
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.plugin.settings.eagerRender)
-					.onChange(async (value) => {
-						this.plugin.settings.eagerRender = value;
-						await this.plugin.saveSettings();
-					});
-			});
-	}
-
-	/** 📚 어휘 사전(렉시콘) — 사전마다 카드 하나(이름·매핑 필드·분야 + ①②③). */
-	private renderLexicons(containerEl: HTMLElement): void {
-		const s = this.plugin.settings;
-		if (s.lexicons.length === 0) {
-			containerEl.createEl("p", {
-				text: "등록된 어휘 사전이 없습니다. 예: 이름 ‘교리’ · 매핑 필드 ‘doctrine’ · 분야 ‘한국 기독교 신학’.",
-				cls: "setting-item-description",
-			});
-		}
-		for (const lex of s.lexicons) this.renderLexiconCard(containerEl, lex);
-		this.renderAddLexiconRow(containerEl);
-	}
-
-	/** ＋ 새 어휘 사전 — 만든 사전은 어느 테마에도 자동 바인딩하지 않는다(테마 프로파일에서 켬). */
-	private renderAddLexiconRow(containerEl: HTMLElement): void {
-		const s = this.plugin.settings;
-		const addEl = containerEl.createDiv({ cls: "wr-cat-add wr-lexicon-add" });
-		let nameC: TextComponent;
-		let fieldsC: TextComponent;
-		let domainC: TextComponent;
-		new Setting(addEl)
-			.setName("＋ 새 어휘 사전")
-			.setDesc(
-				"이름·매핑 필드·분야를 넣고 [추가]를 누르세요. 만든 사전은 어느 테마에도 자동으로 붙지 않습니다 — 위 ‘🎨 테마 프로파일’에서 켜 주세요.",
-			)
-			.addText((t) => {
-				nameC = t;
-				t.setPlaceholder("이름 (예: 개념)");
-			})
-			.addText((t) => {
-				fieldsC = t;
-				t.setPlaceholder("필드 (예: concept)");
-			})
-			.addText((t) => {
-				domainC = t;
-				t.setPlaceholder("분야 (예: AI 윤리·기술 철학)");
-			})
-			.addButton((btn) => {
-				btn.setButtonText("추가")
-					.setCta()
-					.onClick(async () => {
-						const name = nameC.getValue().trim();
-						if (!name) {
-							new Notice("어휘 사전 이름을 입력해주세요.");
-							return;
-						}
-						if (s.lexicons.some((l) => l.name === name)) {
-							new Notice("같은 이름의 어휘 사전이 이미 있습니다.");
-							return;
-						}
-						const fields = fieldsC
-							.getValue()
-							.split(",")
-							.map((f) => f.trim())
-							.filter((f) => f.length > 0);
-						s.lexicons.push({
-							id: makeLexiconId(),
-							name,
-							fields,
-							domain: domainC.getValue().trim(),
-							raw: "",
-							keywords: [],
-							synonyms: {},
-						});
-						await this.plugin.saveSettings();
-						new Notice(
-							`‘${name}’ 어휘 사전을 만들었습니다. 아래 카드에서 ① 키워드를 등록하고, 🎨 테마 프로파일에서 켜 주세요.`,
-						);
-						this.display();
-					});
-			});
-	}
-
-	/** 🗑 어휘 사전 삭제 — 설정(전 테마의 lexiconIds 포함)과 DB(노트 매핑·키 임베딩) 모두. 확인 모달 후. */
-	private async deleteLexicon(lex: Lexicon): Promise<void> {
-		// 색인을 불러오기 전에 지우면 노트 매핑·키 임베딩 행이 DB에 고아로 남는다
-		if (!this.plugin.db) {
-			new Notice(
-				"A4P Sermon Desk: 색인을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.",
-			);
-			return;
-		}
-		const s = this.plugin.settings;
-		const users = s.profiles
-			.filter((p) => p.lexiconIds.includes(lex.id))
-			.map((p) => p.name);
-		const ok = await confirmModal(this.app, {
-			title: `‘${lex.name}’ 어휘 사전을 삭제할까요?`,
-			body: `키워드 ${lex.keywords.length}개와 동의어, 키 임베딩, 노트 매핑이 지워집니다.${
-				users.length > 0 ? ` 이 사전을 쓰는 테마: ${users.join(", ")}.` : ""
-			} 이 동작은 되돌릴 수 없습니다 — 다시 만들면 ①②③을 다시 해야 합니다.`,
-			confirmText: "삭제",
-			warning: true,
-		});
-		if (!ok) return;
-		s.lexicons = s.lexicons.filter((l) => l.id !== lex.id);
-		for (const p of s.profiles) {
-			p.lexiconIds = p.lexiconIds.filter((id) => id !== lex.id);
-		}
-		const db = this.plugin.db;
-		if (db) {
-			db.run("DELETE FROM note_lexicon_keys WHERE lexicon_id = ?", [lex.id]);
-			db.run("DELETE FROM key_embeddings WHERE scope = ?", [lexScope(lex.id)]);
-			this.plugin.markDbDirty();
-			await this.plugin.persistDb();
-		}
-		await this.plugin.saveSettings();
-		this.plugin.rerunRecallViewsSearch();
-		new Notice(`‘${lex.name}’ 어휘 사전을 삭제했습니다.`);
-		this.display();
-	}
-
-	private renderLexiconCard(containerEl: HTMLElement, lex: Lexicon): void {
-		const groupEl = containerEl.createDiv({
-			cls: "wr-group wr-group-lexicon",
-		});
-		const header = groupEl.createDiv({ cls: "wr-group-header" });
-		header.createSpan({ text: "📚", cls: "wr-group-icon" });
-		const titleEl = header.createSpan({ text: lex.name });
-		const delBtn = header.createEl("button", {
-			text: "🗑 삭제",
-			cls: "wr-lexicon-del",
-			title: "이 어휘 사전을 삭제합니다 (키워드·동의어·키 임베딩·노트 매핑 포함)",
-		});
-		delBtn.addEventListener("click", () => void this.deleteLexicon(lex));
-
-		// 이름·매핑 필드·분야 — 입력마다 저장만 하고 display()는 부르지 않는다(포커스 유지).
-		new Setting(groupEl)
-			.setName("이름")
-			.setDesc("테마 설정과 검색 근거 표시에 쓰입니다.")
-			.addText((t) =>
-				t.setValue(lex.name).onChange(async (v) => {
-					const name = v.trim();
-					if (!name) return;
-					lex.name = name;
-					titleEl.setText(name);
-					await this.plugin.saveSettings();
-				}),
-			);
-		new Setting(groupEl)
-			.setName("매핑 필드")
-			.setDesc(
-				"노트 frontmatter에서 이 사전의 키를 읽을 필드(쉼표로 여러 개). ‘tags’를 넣으면 태그 중 키워드와 같은 것도 이 사전으로 칩니다. 바꾼 뒤엔 [재색인 (변경분만)]을 한 번 눌러주세요.",
-			)
-			.addText((t) =>
-				t
-					.setPlaceholder("doctrine")
-					.setValue(lex.fields.join(", "))
-					.onChange(async (v) => {
-						lex.fields = v
-							.split(",")
-							.map((f) => f.trim())
-							.filter((f) => f.length > 0);
-						await this.plugin.saveSettings();
-					}),
-			);
-		new Setting(groupEl)
-			.setName("분야")
-			.setDesc(
-				"② 동의어를 만들 때 AI에게 알려줄 분야입니다. 예: 한국 기독교 신학, AI 윤리·기술 철학",
-			)
-			.addText((t) =>
-				t
-					.setPlaceholder("한국 기독교 신학")
-					.setValue(lex.domain)
-					.onChange(async (v) => {
-						lex.domain = v.trim();
-						await this.plugin.saveSettings();
-					}),
-			);
-
-		this.renderLexiconKeywords(groupEl, lex);
-		this.renderLexiconSynonyms(groupEl, lex);
-		this.renderLexiconEmbedding(groupEl, lex);
-		groupEl.createEl("p", {
-			text: "💡 매핑 필드나 키워드를 바꿨다면 [재색인 (변경분만)]을 한 번 눌러야 노트 매핑이 갱신됩니다(임베딩은 건드리지 않아 빠릅니다).",
-			cls: "setting-item-description",
-		});
-	}
-
-	private renderLexiconKeywords(containerEl: HTMLElement, lex: Lexicon): void {
-		containerEl.createEl("h4", { text: "✍️ ① 키워드 등록" });
-		containerEl.createEl("p", {
-			text: "키워드 목록(분류 트리·목록 등)을 아래 박스에 붙여넣으세요. 위키링크 [[키워드]] 또는 큰따옴표 \"키워드\" 형식을 인식하고, 이모지 접두(🔖 등)는 자동 제거됩니다. 태그 검색에서 본문 표현과 가까운 키워드까지 매치하기 위한 어휘로 쓰입니다(③에서 임베딩).",
-			cls: "setting-item-description",
-		});
-
-		const ta = containerEl.createEl("textarea");
-		ta.value = lex.raw;
-		ta.style.width = "100%";
-		ta.style.minHeight = "180px";
-		ta.style.fontFamily = "var(--font-monospace)";
-		ta.style.fontSize = "var(--font-ui-smaller)";
-		ta.style.padding = "8px";
-		ta.style.marginBottom = "8px";
-
-		const kwCount = lex.keywords.length;
-		const summary = containerEl.createEl("p", {
-			cls: "setting-item-description",
-		});
-		summary.createSpan({
-			text:
-				kwCount === 0
-					? "아직 인식된 키워드가 없습니다. "
-					: `현재 ${kwCount}개 키워드 인식됨. `,
-		});
-		summary.createSpan({
-			text: "키워드를 추가·수정·삭제하려면 위 글상자를 고치고 ‘분석’을 누르세요.",
-		});
-		containerEl.createEl("p", {
-			text: "💡 키워드를 바꿨다면: ‘① 키워드 분석’ → ‘② 동의어 생성’ → ‘③ 키워드 임베딩’ 순서로 위에서 아래로 누르면 최신 상태가 됩니다.",
-			cls: "setting-item-description",
-		});
-
-		new Setting(containerEl).addButton((btn: ButtonComponent) => {
-			btn.setButtonText("① 키워드 분석")
-				.setCta()
-				.onClick(async () => {
-					const raw = ta.value;
-					const parsed = parseDoctrineRaw(raw);
-					lex.raw = raw;
-					lex.keywords = parsed;
-					await this.plugin.saveSettings();
-					new Notice(
-						`A4P Sermon Desk: ‘${lex.name}’ 키워드 ${parsed.length}개 인식됨`,
-					);
-					this.display();
-				});
-		});
-	}
-
-	private renderLexiconSynonyms(containerEl: HTMLElement, lex: Lexicon): void {
-		containerEl.createEl("h4", { text: "🔁 ② 동의어 자동 생성" });
-		containerEl.createEl("p", {
-			text: `등록한 키워드마다 본문에서 실제로 쓰이는 유사 표현을 AI(gpt-4o-mini)가 자동 생성합니다(분야: ${lex.domain || "일반"}). 예: '중생' → '거듭남, 새로 태어남'. 본문에 '거듭남'이라고 쓰면 '중생'으로 분류된 노트가 매치됩니다. (동의어는 본문 텍스트 매칭에 쓰이며, 키워드 임베딩과는 별개입니다.)`,
-			cls: "setting-item-description",
-		});
-
-		const synAll = lex.synonyms;
-		const synKeyN = Object.values(synAll).filter((a) => a.length > 0).length;
-		const synTotal = Object.values(synAll).reduce(
-			(a, arr) => a + arr.length,
-			0,
+	private renderFolders(el: HTMLElement): void {
+		this.heading(
+			el,
+			"📂 검색할 폴더",
+			"폴더마다 중요도를 0~10점으로 정합니다. 점수가 높을수록 결과 위쪽에 나오고, 0점이면 검색에서 빠집니다.",
 		);
-		containerEl.createEl("p", {
-			text:
-				synTotal === 0
-					? "아직 생성된 동의어가 없습니다."
-					: `📊 ${synKeyN}개 키워드에 총 ${synTotal}개 동의어가 등록됨 (키워드당 평균 ${(
-							synTotal / Math.max(1, synKeyN)
-						).toFixed(1)}개). 아래 카드의 ‘N/N’은 동의어가 붙은 키워드 수입니다 — 동의어 개수가 아닙니다.`,
-			cls: "setting-item-description",
-		});
-
-		const card = this.renderEmbedCard(containerEl, "② 동의어 생성");
-		let genBtn: ButtonComponent | null = null;
-		const computeCounts = () => {
-			const total = lex.keywords.length;
-			const done = lex.keywords.filter(
-				(k) => (lex.synonyms[k]?.length ?? 0) > 0,
-			).length;
-			return { total, done, pending: Math.max(0, total - done) };
-		};
-		const updateStatus = () => {
-			const { total, done, pending } = computeCounts();
-			if (total === 0) card.setState("empty", { done: 0, total: 0 });
-			else if (pending === 0)
-				card.setState("complete", { done, total });
-			else card.setState("pending", { done, total });
-		};
-		const refreshBtn = () => {
-			if (!genBtn) return;
-			const { total, pending } = computeCounts();
-			if (!this.plugin.db) {
-				genBtn.setButtonText("② 동의어 — DB 로드 전").setDisabled(true);
-			} else if (total === 0) {
-				genBtn
-					.setButtonText("② 동의어 — 먼저 ① 키워드 분석")
-					.setDisabled(true);
-			} else if (pending === 0) {
-				genBtn.setButtonText("② 동의어 (최신)").setDisabled(true);
-			} else {
-				genBtn
-					.setButtonText(`② 동의어 생성하기 (남은 ${pending}개)`)
-					.setDisabled(false);
-			}
-		};
-		updateStatus();
-
-		new Setting(containerEl).addButton((btn: ButtonComponent) => {
-			genBtn = btn;
-			refreshBtn();
-			btn.onClick(async () => {
-				const apiKey = this.plugin.settings.openaiApiKey;
-				const startDone = computeCounts().done;
-				btn.setDisabled(true);
-				try {
-					const result = await generateSynonyms(
-						lex.keywords,
-						apiKey,
-						lex.synonyms,
-						lex.domain,
-						(p: SynonymProgress) => {
-							btn.setButtonText(`생성 중 ${p.done}/${p.total}`);
-							card.setState("running", {
-								done: startDone + p.done,
-								total: startDone + p.total,
-							});
-						},
-					);
-					lex.synonyms = result;
-					await this.plugin.saveSettings();
-					const count = Object.keys(result).length;
-					const words = Object.values(result).reduce(
-						(a, arr) => a + arr.length,
-						0,
-					);
-					new Notice(
-						`‘${lex.name}’ 동의어 생성 완료: ${count}개 키워드에 총 ${words}개 동의어 등록됨`,
-					);
-					this.display();
-				} catch (e) {
-					if (e instanceof MissingApiKeyError) {
-						new Notice(e.message);
-					} else {
-						console.error("[a4p-sermon-desk] synonym gen", e);
-						new Notice(
-							`동의어 생성 실패: ${e instanceof Error ? e.message : String(e)}`,
-						);
-					}
-				} finally {
-					updateStatus();
-					refreshBtn();
-				}
-			});
-		});
+		this.renderProfiles(el);
+		this.renderGroup(el, "internal");
+		this.renderGroup(el, "external");
+		this.renderExcludedFolders(el);
 	}
 
-	private renderLexiconEmbedding(containerEl: HTMLElement, lex: Lexicon): void {
-		containerEl.createEl("h4", { text: "🧠 ③ 키워드 임베딩" });
-		containerEl.createEl("p", {
-			text: "①의 키워드와 ②의 동의어를 묶어 임베딩합니다. 검색 시 본문 표현이 키워드와 달라도 의미가 가까우면 해당 키워드로 매치됩니다. 키워드나 동의어를 바꿨다면 다시 누르세요 — 실행할 때마다 전체를 새로 만듭니다.",
-			cls: "setting-item-description",
-		});
-
-		const card = this.renderEmbedCard(containerEl, "③ 키워드 임베딩");
-		let embedBtn: ButtonComponent | null = null;
-		const computeCounts = () => {
-			const total = lex.keywords.length;
-			const db = this.plugin.db;
-			const embedded = db
-				? getEmbeddedKeys(db, lexScope(lex.id), EMBEDDING_MODEL).size
-				: 0;
-			const lastAt = db
-				? getMaxEmbeddedAt(db, lexScope(lex.id), EMBEDDING_MODEL)
-				: 0;
-			return {
-				total,
-				embedded,
-				pending: Math.max(0, total - embedded),
-				db,
-				lastAt,
-			};
-		};
-		const updateStatus = () => {
-			const { total, embedded, pending, lastAt } = computeCounts();
-			if (total === 0) card.setState("empty", { done: 0, total: 0 });
-			else if (pending === 0)
-				card.setState("complete", { done: embedded, total }, lastAt);
-			else card.setState("pending", { done: embedded, total });
-		};
-		const refreshBtn = () => {
-			if (!embedBtn) return;
-			// 동의어 포함 임베딩이라 매번 전체 재생성 — pending과 무관하게 활성.
-			const { total, db } = computeCounts();
-			if (total === 0) {
-				embedBtn
-					.setButtonText("③ 임베딩 — 먼저 ① 키워드 분석")
-					.setDisabled(true);
-			} else {
-				embedBtn
-					.setButtonText("③ 키워드 임베딩 (전체 갱신)")
-					.setDisabled(!db);
-			}
-		};
-		updateStatus();
-
-		new Setting(containerEl).addButton((btn: ButtonComponent) => {
-			embedBtn = btn;
-			refreshBtn();
-			// 재색인·압축과 겹치지 않게 DB 작업 잠금 안에서 돈다
-			btn.onClick(() => this.plugin.withBusy(async () => {
-				const db = this.plugin.db;
-				if (!db) return;
-				const apiKey = this.plugin.settings.openaiApiKey;
-				btn.setDisabled(true);
-				try {
-					this.plugin.markDbDirty();
-					const res = await embedLexiconKeys(
-						db,
-						lex,
-						apiKey,
-						(p: LexiconProgress) => {
-							btn.setButtonText(`임베딩 중 ${p.done}/${p.total}`);
-							card.setState("running", {
-								done: p.done,
-								total: p.total,
-							});
-						},
-					);
-					await this.plugin.persistDb();
-					new Notice(
-						`‘${lex.name}’ 임베딩 완료: ${res.embedded}개 재생성`,
-					);
-				} catch (e) {
-					if (e instanceof MissingApiKeyError) {
-						new Notice(e.message);
-					} else {
-						console.error("[a4p-sermon-desk] lexicon embed", e);
-						new Notice(
-							`임베딩 실패: ${e instanceof Error ? e.message : String(e)}`,
-						);
-					}
-				} finally {
-					updateStatus();
-					refreshBtn();
-				}
-			}));
-		});
-	}
-
-	private renderTagEmbeddings(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "🏷️ 볼트 태그 임베딩 (어휘 사전과 별개)" });
-		containerEl.createEl("p", {
-			text: "노트의 #태그·태그 위키링크를 임베딩해 검색 시 의미가 가까운 태그까지 매치합니다. 위 어휘 사전과 무관하게 독립적으로 쓸 수 있습니다. 노트에 새 태그를 달고 ‘재색인’을 하면 아래 ‘대기 N개’가 늘어납니다 — 그때 이 버튼을 누르세요.",
-			cls: "setting-item-description",
-		});
-
-		const card = this.renderEmbedCard(containerEl, "볼트 태그 임베딩");
-		let embedBtn: ButtonComponent | null = null;
-		const computeCounts = () => {
-			const db = this.plugin.db;
-			if (!db)
-				return { total: 0, embedded: 0, pending: 0, db: null, lastAt: 0 };
-			const total = getDistinctTagKeys(db).length;
-			const embedded = getEmbeddedKeys(db, TAG_SCOPE, EMBEDDING_MODEL).size;
-			const lastAt = getMaxEmbeddedAt(db, TAG_SCOPE, EMBEDDING_MODEL);
-			return {
-				total,
-				embedded,
-				pending: Math.max(0, total - embedded),
-				db,
-				lastAt,
-			};
-		};
-		const updateStatus = () => {
-			const { total, embedded, pending, lastAt } = computeCounts();
-			if (total === 0) card.setState("empty", { done: 0, total: 0 });
-			else if (pending === 0)
-				card.setState("complete", { done: embedded, total }, lastAt);
-			else card.setState("pending", { done: embedded, total });
-		};
-		const refreshBtn = () => {
-			if (!embedBtn) return;
-			const { total, pending, db } = computeCounts();
-			if (!db) {
-				embedBtn.setButtonText("태그 임베딩 — DB 로드 전").setDisabled(true);
-			} else if (total === 0) {
-				embedBtn
-					.setButtonText("태그 임베딩 — 먼저 재색인")
-					.setDisabled(true);
-			} else if (pending === 0) {
-				embedBtn.setButtonText("태그 임베딩 (최신)").setDisabled(true);
-			} else {
-				embedBtn
-					.setButtonText(`태그 임베딩하기 (대기 ${pending}개)`)
-					.setDisabled(false);
-			}
-		};
-		updateStatus();
-
-		new Setting(containerEl).addButton((btn: ButtonComponent) => {
-			embedBtn = btn;
-			refreshBtn();
-			// 재색인·압축과 겹치지 않게 DB 작업 잠금 안에서 돈다
-			btn.onClick(() => this.plugin.withBusy(async () => {
-				const db = this.plugin.db;
-				if (!db) return;
-				const apiKey = this.plugin.settings.openaiApiKey;
-				const startEmbedded = computeCounts().embedded;
-				btn.setDisabled(true);
-				try {
-					this.plugin.markDbDirty();
-					const res = await embedTagKeys(
-						db,
-						apiKey,
-						(p: LexiconProgress) => {
-							btn.setButtonText(`임베딩 중 ${p.done}/${p.total}`);
-							card.setState("running", {
-								done: startEmbedded + p.done,
-								total: startEmbedded + p.total,
-							});
-						},
-					);
-					await this.plugin.persistDb();
-					new Notice(
-						`태그 임베딩 완료: ${res.embedded}개 신규 / ${res.skipped}개 기존`,
-					);
-				} catch (e) {
-					if (e instanceof MissingApiKeyError) {
-						new Notice(e.message);
-					} else {
-						console.error("[a4p-sermon-desk] tag embed", e);
-						new Notice(
-							`태그 임베딩 실패: ${e instanceof Error ? e.message : String(e)}`,
-						);
-					}
-				} finally {
-					updateStatus();
-					refreshBtn();
-				}
-			}));
-		});
-	}
-
-	private renderEmbedCard(
-		parent: HTMLElement,
-		defaultTitle: string,
-	): {
-		setState: (
-			state: "empty" | "pending" | "running" | "complete",
-			counts: { done: number; total: number },
-			lastAt?: number,
-		) => void;
-	} {
-		const card = parent.createDiv({ cls: "wr-embed-card is-pending" });
-		const head = card.createDiv({ cls: "wr-embed-head" });
-		const iconEl = head.createSpan({ cls: "wr-embed-icon", text: "⚠️" });
-		const titleEl = head.createSpan({ text: defaultTitle });
-		const progressEl = card.createEl(
-			"progress",
-			{ cls: "wr-embed-progress" },
-		) as HTMLProgressElement;
-		progressEl.max = 1;
-		progressEl.value = 0;
-		const meta = card.createDiv({ cls: "wr-embed-meta" });
-		const countEl = meta.createSpan({ text: "" });
-		const timeEl = meta.createSpan({ text: "" });
-
-		const fmtTime = (ts: number): string => {
-			if (!ts) return "";
-			const diffSec = Math.floor((Date.now() - ts) / 1000);
-			if (diffSec < 60) return "마지막 갱신: 방금 전";
-			if (diffSec < 3600)
-				return `마지막 갱신: ${Math.floor(diffSec / 60)}분 전`;
-			if (diffSec < 86400)
-				return `마지막 갱신: ${Math.floor(diffSec / 3600)}시간 전`;
-			const d = new Date(ts);
-			return `마지막 갱신: ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-		};
-
-		const setState: (
-			state: "empty" | "pending" | "running" | "complete",
-			counts: { done: number; total: number },
-			lastAt?: number,
-		) => void = (state, counts, lastAt) => {
-			card.removeClass("is-empty");
-			card.removeClass("is-pending");
-			card.removeClass("is-running");
-			card.removeClass("is-complete");
-			card.addClass(`is-${state}`);
-			const { done, total } = counts;
-			progressEl.max = Math.max(1, total);
-			progressEl.value = done;
-			switch (state) {
-				case "empty":
-					iconEl.setText("⚠️");
-					titleEl.setText(`${defaultTitle} — 등록된 키 없음`);
-					countEl.setText("");
-					break;
-				case "pending":
-					iconEl.setText("⏳");
-					titleEl.setText(`${defaultTitle} — 대기`);
-					countEl.setText(`${done} / ${total}`);
-					break;
-				case "running":
-					iconEl.setText("🔄");
-					titleEl.setText(`${defaultTitle} — 진행 중`);
-					countEl.setText(`${done} / ${total}`);
-					break;
-				case "complete":
-					iconEl.setText("✅");
-					titleEl.setText(`${defaultTitle} — 완료`);
-					countEl.setText(`${done} / ${total}`);
-					break;
-			}
-			timeEl.setText(state === "complete" && lastAt ? fmtTime(lastAt) : "");
-		};
-
-		return { setState };
-	}
-
-	private renderSyncBanner(containerEl: HTMLElement): void {
-		const db = this.plugin.db;
-		if (!db) {
-			// 지연 로드 중 — 다 불러오면 main이 refreshIfShown으로 다시 그린다
-			containerEl.createDiv({ cls: "wr-sync-banner" }).createEl("p", {
-				text:
-					this.plugin.dbStatus === "failed"
-						? "⚠️ 색인 파일을 불러오지 못했습니다. 옵시디언을 다시 시작해 보세요."
-						: "⏳ 색인 파일을 불러오는 중입니다. 다 불러오면 이 화면이 저절로 새로고침됩니다.",
-				cls: "setting-item-description",
-			});
-			return;
-		}
-		const inSync = db
-			? getMeta(db, FOLDERS_FP_KEY) ===
-				foldersFingerprint(this.plugin.settings)
-			: false;
-		// 범위에 들어왔지만 인덱스에 없는 노트(0점 폴더 부활·폴더 추가) — 지문이
-		// 맞아 보여도 이 수가 0이 아니면 그 내용은 검색되지 않는다.
-		const scopePaths = scanVault(this.app, this.plugin.settings).map(
-			(r) => r.path,
-		);
-		const missing = db ? countUnindexed(db, scopePaths) : 0;
-		// 배너 문구가 권하는 버튼만 강조(CTA) — 문구와 색이 어긋나지 않게. 정상이면 강조 없음.
-		const recommend: "reindex" | "reapply" | null =
-			missing > 0 ? "reindex" : !inSync ? "reapply" : null;
-		const banner = containerEl.createDiv({ cls: "wr-sync-banner" });
-		banner.createEl("p", {
-			text:
-				missing > 0
-					? `⚠️ 검색 범위에 들어왔지만 아직 색인되지 않은 노트가 ${missing}개 있습니다(0점이던 폴더를 살렸거나 폴더를 추가한 경우). [재색인 (변경분만)]을 눌러야 그 내용이 검색됩니다 — ‘변경사항 적용’만으로는 색인되지 않습니다.`
-					: inSync
-						? "✅ 폴더 설정이 검색 인덱스와 일치합니다. 테마 전환·점수 조정은 버튼 없이 즉시 반영됩니다."
-						: "⚠️ 인덱스 반영이 필요한 변경입니다(폴더 제거·그룹 이동·사용→0점 전환·제외 폴더). 아래 ‘변경사항 적용’을 누르세요.",
-			cls: "setting-item-description",
-		});
-		new Setting(banner)
-			.addButton((btn) => {
-				btn.setButtonText("변경사항 적용 (재색인 없이)")
-					.setTooltip(
-						"폴더의 그룹·제거·0점 전환·제외 변경만 인덱스에 반영합니다. 노트를 다시 읽지 않아 수 초면 끝나고 API 비용이 없습니다. 새로 검색 범위에 들어온 노트는 여기서 색인되지 않습니다.",
-					)
-					.onClick(async () => {
-						await this.plugin.runReapply();
-						this.display();
-					});
-				if (recommend === "reapply") btn.setCta();
-			})
-			.addButton((btn) => {
-				btn.setButtonText("재색인 (변경분만)")
-					.setTooltip(
-						"새로 만들거나 고친 노트만 다시 읽고, 사라진 노트의 색인은 정리합니다. 다시 살린 폴더·새 폴더의 노트도 여기서 색인됩니다. 처음이거나 업그레이드 직후엔 자동으로 전체를 다시 만듭니다.",
-					)
-					.onClick(async () => {
-						btn.setButtonText("재색인 중…").setDisabled(true);
-						await this.plugin.runReindex();
-						this.display();
-					});
-				if (recommend === "reindex") btn.setCta();
-			})
-			.addButton((btn) => {
-				btn.setButtonText("강제 전체 재색인")
-					.setWarning()
-					.setTooltip(
-						"인덱스를 전부 지우고 다시 만듭니다. 임베딩도 전량 재생성되어 API 비용이 발생합니다.",
-					)
-					.onClick(async () => {
-						btn.setButtonText("전체 재색인 중…").setDisabled(true);
-						await this.plugin.runReindex(true);
-						this.display();
-					});
-			});
-		this.renderIndexStats(banner, db, scopePaths.length, recommend !== null);
-	}
-
-	/** 색인 현황·큰 볼트 경고·[색인 압축] — 범위를 줄인 뒤 index.db 파일까지 줄이는 길. */
-	private renderIndexStats(
-		banner: HTMLElement,
-		db: Database,
-		scopeNotes: number,
-		otherRecommended: boolean,
-	): void {
-		const num = (sql: string) => Number(db.exec(sql)[0]?.values[0]?.[0] ?? 0);
-		const pageSize = num("PRAGMA page_size");
-		const sizeBytes = num("PRAGMA page_count") * pageSize;
-		const freeBytes = num("PRAGMA freelist_count") * pageSize;
-		const mb = (b: number) => (b / 1048576).toFixed(1);
-		const count = (n: number) => n.toLocaleString("ko-KR");
-		const canCompact = isCompactAvailable();
-		// 압축을 권하는 조건 — 안내 문구와 버튼 강조가 같은 조건을 쓴다
-		const worthCompacting =
-			freeBytes >= COMPACT_MIN_FREE_BYTES &&
-			freeBytes >= sizeBytes * COMPACT_MIN_FREE_RATIO;
-
-		let stats = `색인 ${mb(sizeBytes)}MB — 노트 ${count(num("SELECT COUNT(*) FROM notes"))}개 · 청크 ${count(num("SELECT COUNT(*) FROM chunks"))}개 · 임베딩 ${count(num("SELECT COUNT(*) FROM embeddings"))}개`;
-		if (worthCompacting) {
-			stats += canCompact
-				? ` · 비어 있는 공간 ${mb(freeBytes)}MB — [색인 압축]으로 줄일 수 있습니다.`
-				: ` · 비어 있는 공간 ${mb(freeBytes)}MB — 색인 압축은 최신 옵시디언 설치 파일에서만 쓸 수 있습니다(obsidian.md에서 새로 내려받아 설치).`;
-		}
-		banner.createEl("p", { text: stats, cls: "setting-item-description" });
-
-		const warnings: string[] = [];
-		if (scopeNotes >= LARGE_SCOPE_NOTES) {
-			warnings.push(
-				`검색 대상 노트가 ${count(scopeNotes)}개라 처음 색인에 몇 시간이 걸릴 수 있습니다.`,
-			);
-		}
-		if (sizeBytes >= LARGE_INDEX_BYTES) {
-			warnings.push(
-				`색인이 ${mb(sizeBytes)}MB라 옵시디언을 켤 때와 검색할 때 메모리를 많이 씁니다.`,
-			);
-		}
-		if (warnings.length > 0) {
-			banner.createEl("p", {
-				text: `⚠️ ${warnings.join(" ")} 설교 준비에 쓰는 폴더만 남기고 [재색인 (변경분만)]을 누르세요${canCompact ? ". 그다음 [색인 압축]을 누르면 파일도 줄어듭니다." : "."}`,
-				cls: "setting-item-description",
-			});
-		}
-
-		if (!canCompact) return;
-		new Setting(banner).addButton((btn) => {
-			btn.setButtonText("색인 압축")
-				.setTooltip(
-					"검색 범위를 줄이거나 노트를 지운 뒤 남는 빈 공간을 걷어내 index.db 파일을 줄입니다. 내용·임베딩은 그대로이고 API 비용이 없습니다. 직전 파일은 index.db.bak로 남습니다.",
-				)
-				.onClick(async () => {
-					btn.setButtonText("압축 중…").setDisabled(true);
-					await this.plugin.runCompact();
-					this.display();
-				});
-			if (worthCompacting && !otherRecommended) btn.setCta();
-		});
-	}
-
-	/** 테마 프로파일 관리 — 전환·추가(복제)·이름 변경·삭제. */
-	private renderProfiles(containerEl: HTMLElement): void {
+	/** 테마 — 전환·추가(복제)·이름 변경·삭제. 어휘 사전 연결은 사전 카드, 채팅 역할은 ‘기능’ 탭에 있다. */
+	private renderProfiles(el: HTMLElement): void {
 		const s = this.plugin.settings;
 		const active = getActiveProfile(s);
-		const groupEl = containerEl.createDiv({
-			cls: "wr-group wr-group-profiles",
-		});
-		const header = groupEl.createDiv({ cls: "wr-group-header" });
-		header.createSpan({ text: "🎨", cls: "wr-group-icon" });
-		header.createSpan({ text: "테마 프로파일" });
-		groupEl.createEl("p", {
-			text: "상황(테마)마다 폴더 점수를 다르게 저장해 두고 전환할 수 있습니다. 예: ‘설교’는 설교·묵상 폴더를 높게, ‘연구’는 스크랩·논문 폴더를 높게. 전환과 점수 조정은 재색인 없이 즉시 검색에 반영되며, 패널의 ‘테마’ 칩으로도 전환됩니다.",
-			cls: "wr-group-desc",
-		});
 
 		const refreshAfterChange = async () => {
 			await this.plugin.saveSettings();
@@ -1338,9 +385,11 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			this.display();
 		};
 
-		new Setting(groupEl)
-			.setName("사용할 테마")
-			.setDesc(`아래 폴더 점수는 ‘${active.name}’ 테마의 값입니다.`)
+		new Setting(el)
+			.setName("테마")
+			.setDesc(
+				`상황(설교·연구…)마다 폴더 점수를 따로 저장합니다. 아래 점수는 ‘${active.name}’ 테마의 값이고, 패널의 ‘테마’ 칩으로도 바꿉니다.`,
+			)
 			.addDropdown((dd) => {
 				for (const p of s.profiles) dd.addOption(p.id, p.name);
 				dd.setValue(active.id).onChange(async (v) => {
@@ -1350,7 +399,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			})
 			.addExtraButton((btn) => {
 				btn.setIcon("trash-2")
-					.setTooltip("현재 테마 삭제")
+					.setTooltip("지금 테마 삭제")
 					.onClick(async () => {
 						if (s.profiles.length <= 1) {
 							new Notice("마지막 테마는 삭제할 수 없습니다.");
@@ -1366,64 +415,17 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 					});
 			});
 
-		// 이 테마가 쓰는 어휘 사전 — 토글은 저장 + 재검색만(재렌더 없음, 재색인 불필요).
-		if (s.lexicons.length === 0) {
-			new Setting(groupEl)
-				.setName("이 테마가 쓰는 어휘 사전")
-				.setDesc(
-					"등록된 어휘 사전이 없습니다 — 아래 ‘📚 어휘 사전(렉시콘)’에서 만들면 여기서 켤 수 있습니다.",
-				);
-		} else {
-			s.lexicons.forEach((lex, i) => {
-				new Setting(groupEl)
-					.setName(i === 0 ? "이 테마가 쓰는 어휘 사전" : "")
-					.setDesc(`📚 ${lex.name}${lex.keywords.length > 0 ? ` · 키워드 ${lex.keywords.length}개` : " · 키워드 없음"}`)
-					.addToggle((t) =>
-						t
-							.setValue(active.lexiconIds.includes(lex.id))
-							.onChange(async (v) => {
-								if (v) {
-									if (!active.lexiconIds.includes(lex.id)) {
-										active.lexiconIds.push(lex.id);
-									}
-								} else {
-									active.lexiconIds = active.lexiconIds.filter(
-										(id) => id !== lex.id,
-									);
-								}
-								await this.plugin.saveSettings();
-								this.plugin.rerunRecallViewsSearch();
-							}),
-					);
-			});
-		}
-		new Setting(groupEl)
-			.setName("채팅 역할")
-			.setDesc(
-				"채팅 탭 시스템 프롬프트의 첫 문장 — “당신은 ○○입니다.” 테마마다 다르게 둘 수 있고, 비우면 기본 문구로 돌아갑니다.",
-			)
-			.addText((t) => {
-				t.setPlaceholder(defaultChatRole(active.id))
-					.setValue(active.chatRole)
-					.onChange(async (v) => {
-						active.chatRole = v.trim() || defaultChatRole(active.id);
-						await this.plugin.saveSettings();
-					});
-				t.inputEl.style.minWidth = "280px";
-			});
-
 		let nameComp: TextComponent;
-		new Setting(groupEl)
-			.setName("＋ 새 테마 / 이름 변경")
-			.setDesc(
-				"이름을 입력하고 [복제해 추가]를 누르면 현재 테마의 점수를 복사한 새 테마가 생기고, [이름 변경]은 현재 테마의 이름을 바꿉니다.",
-			)
+		new Setting(el)
+			.setName("테마 이름")
 			.addText((text) => {
 				nameComp = text;
-				text.setPlaceholder("예: 연구, 청소년부…");
+				text.setPlaceholder("새 이름 (예: 청소년부)");
 			})
 			.addButton((btn) => {
-				btn.setButtonText("복제해 추가").onClick(async () => {
+				btn.setButtonText("새 테마로 추가")
+					.setTooltip("적은 이름으로 새 테마를 만듭니다. 지금 테마의 점수를 복사해서 시작합니다.")
+					.onClick(async () => {
 					const name = nameComp.getValue().trim();
 					if (!name) {
 						new Notice("테마 이름을 입력해주세요.");
@@ -1451,7 +453,9 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				});
 			})
 			.addButton((btn) => {
-				btn.setButtonText("이름 변경").onClick(async () => {
+				btn.setButtonText("이름 변경")
+					.setTooltip("지금 테마의 이름을 적은 이름으로 바꿉니다.")
+					.onClick(async () => {
 					const name = nameComp.getValue().trim();
 					if (!name) {
 						new Notice("바꿀 이름을 입력해주세요.");
@@ -1492,7 +496,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 
 		if (folders.length === 0) {
 			list.createEl("p", {
-				text: "(이 그룹에 폴더가 없습니다)",
+				text: "(아직 폴더가 없습니다)",
 				cls: "setting-item-description",
 			});
 		} else {
@@ -1562,49 +566,42 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	}
 
 	private renderAddFolderRow(groupEl: HTMLElement, groupId: GroupId): void {
-		const meta = GROUP_META[groupId];
 		const addEl = groupEl.createDiv({ cls: "wr-cat-add" });
 		let textComp: TextComponent;
 		new Setting(addEl)
-			.setName(`＋ ${meta.title}에 폴더 추가`)
-			.setDesc("폴더 경로를 입력하고 ‘추가’. 새 폴더는 기본 5점으로 들어갑니다.")
+			.setName("＋ 폴더 추가")
+			.setDesc("새 폴더는 5점으로 들어갑니다.")
 			.addText((text) => {
 				textComp = text;
 				text.setPlaceholder("폴더 경로 입력...");
 				new FolderSuggest(this.app, text.inputEl);
 			})
 			.addButton((btn: ButtonComponent) => {
-				btn.setButtonText("추가")
-					.setCta()
-					.onClick(async () => {
-						const path = textComp.getValue().trim();
-						if (!path) return;
-						const conflict = this.plugin.settings.folders.find(
-							(f) => f.path === path,
+				btn.setButtonText("추가").onClick(async () => {
+					const path = textComp.getValue().trim();
+					if (!path) return;
+					const conflict = this.plugin.settings.folders.find(
+						(f) => f.path === path,
+					);
+					if (conflict) {
+						new Notice(
+							`이미 등록된 폴더입니다 (${GROUP_META[conflict.groupId].title}).`,
 						);
-						if (conflict) {
-							new Notice(
-								`이미 등록된 폴더입니다 (${
-									conflict.groupId === "external"
-										? "외부"
-										: "내부"
-								}).`,
-							);
-							return;
-						}
-						this.plugin.settings.folders.push({
-							path,
-							groupId,
-							weight: DEFAULT_WEIGHT,
-						});
-						// 모든 테마에 기본 점수로 추가 (폴더 목록은 전 테마 공유).
-						for (const p of this.plugin.settings.profiles) {
-							p.weights[path] = DEFAULT_WEIGHT;
-						}
-						textComp.setValue("");
-						await this.plugin.saveSettings();
-						this.display();
+						return;
+					}
+					this.plugin.settings.folders.push({
+						path,
+						groupId,
+						weight: DEFAULT_WEIGHT,
 					});
+					// 모든 테마에 기본 점수로 추가 (폴더 목록은 전 테마 공유).
+					for (const p of this.plugin.settings.profiles) {
+						p.weights[path] = DEFAULT_WEIGHT;
+					}
+					textComp.setValue("");
+					await this.plugin.saveSettings();
+					this.display();
+				});
 			});
 	}
 
@@ -1618,7 +615,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		header.createSpan({ text: "제외 폴더" });
 
 		groupEl.createEl("p", {
-			text: "여기 등록된 경로로 시작하는 폴더는 인덱싱·검색에서 완전히 빠집니다.",
+			text: "여기 넣은 폴더는 위 폴더 안에 있어도 검색에서 완전히 빠집니다.",
 			cls: "wr-group-desc",
 		});
 
@@ -1630,8 +627,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			});
 		} else {
 			this.plugin.settings.excludedFolders.forEach((path, index) => {
-				const card = list.createDiv({ cls: "wr-cat-card" });
-				new Setting(card).setName(path).addExtraButton((btn) => {
+				new Setting(list).setName(path).addExtraButton((btn) => {
 					btn.setIcon("trash-2")
 						.setTooltip("제외 목록에서 제거")
 						.onClick(async () => {
@@ -1646,36 +642,762 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		const addEl = groupEl.createDiv({ cls: "wr-cat-add" });
 		let textComp: TextComponent;
 		new Setting(addEl)
-			.setName("새 제외 폴더 추가")
+			.setName("＋ 제외 폴더 추가")
 			.addText((text) => {
 				textComp = text;
 				text.setPlaceholder("폴더 경로 입력...");
 				new FolderSuggest(this.app, text.inputEl);
 			})
 			.addButton((btn: ButtonComponent) => {
-				btn.setButtonText("추가")
-					.setCta()
-					.onClick(async () => {
-						const path = textComp.getValue().trim();
-						if (!path) return;
-						if (this.plugin.settings.excludedFolders.includes(path)) {
-							new Notice("이미 제외 목록에 있는 폴더입니다.");
-							return;
-						}
-						this.plugin.settings.excludedFolders.push(path);
-						textComp.setValue("");
+				btn.setButtonText("추가").onClick(async () => {
+					const path = textComp.getValue().trim();
+					if (!path) return;
+					if (this.plugin.settings.excludedFolders.includes(path)) {
+						new Notice("이미 제외 목록에 있는 폴더입니다.");
+						return;
+					}
+					this.plugin.settings.excludedFolders.push(path);
+					textComp.setValue("");
+					await this.plugin.saveSettings();
+					this.display();
+				});
+			});
+	}
+
+	// ───────────────────────── 기능 ─────────────────────────
+
+	private renderSearch(el: HTMLElement): void {
+		this.heading(el, "🔎 검색");
+		new Setting(el)
+			.setName("실시간 자동 검색")
+			.setDesc(
+				"끄면(기본) 문장을 선택하고 우클릭 → ‘선택 텍스트로 참고자료 검색’을 누를 때만 찾습니다. 켜면 글을 쓰거나 선택할 때마다 자동으로 찾아서 API 호출이 잦아집니다.",
+			)
+			.addToggle((toggle) => {
+				toggle
+					.setValue(this.plugin.settings.autoSearch)
+					.onChange(async (value) => {
+						this.plugin.settings.autoSearch = value;
 						await this.plugin.saveSettings();
-						this.display();
+						this.plugin.refreshRecallViewsUI();
 					});
 			});
 	}
 
-	private renderResetButton(containerEl: HTMLElement): void {
-		containerEl.createEl("h3", { text: "초기화" });
-		new Setting(containerEl)
+	private renderChat(el: HTMLElement): void {
+		const active = getActiveProfile(this.plugin.settings);
+		this.heading(
+			el,
+			"💬 채팅",
+			"패널의 ‘채팅’ 탭에서 내 노트를 근거로 답합니다. API 키가 필요하고 질문마다 소액의 비용이 듭니다.",
+		);
+		new Setting(el)
+			.setName("채팅 모델")
+			.setDesc(
+				"gpt-6-luna(기본)는 빠르고 질문당 약 1~2원입니다. gpt-6.1-terra는 더 깊이 있게 답하지만 질문당 약 15원으로 10배쯤 비쌉니다.",
+			)
+			.addDropdown((dropdown) => {
+				for (const m of CHAT_MODELS) dropdown.addOption(m, m);
+				dropdown
+					.setValue(this.plugin.settings.chatModel)
+					.onChange(async (value) => {
+						this.plugin.settings.chatModel = value as ChatModel;
+						await this.plugin.saveSettings();
+					});
+			});
+		new Setting(el)
+			.setName("참고 자료 개수")
+			.setDesc(
+				"답할 때 노트에서 가져올 자료 수입니다(기본 15). 많을수록 답이 풍부하지만 비용이 조금 늘고 느려집니다.",
+			)
+			.addSlider((slider) => {
+				slider
+					.setLimits(CHAT_TOP_K_MIN, CHAT_TOP_K_MAX, 1)
+					.setValue(this.plugin.settings.chatTopK)
+					.setDynamicTooltip()
+					.onChange(async (value) => {
+						this.plugin.settings.chatTopK = clampChatTopK(value);
+						await this.plugin.saveSettings();
+					});
+			});
+		new Setting(el)
+			.setName(`채팅 역할 — ‘${active.name}’ 테마`)
+			.setDesc(
+				"AI에게 알려 줄 역할입니다(“당신은 ○○입니다”). 테마마다 따로 저장되고, 비우면 기본 문구를 씁니다.",
+			)
+			.addText((t) => {
+				t.setPlaceholder(defaultChatRole(active.id))
+					.setValue(active.chatRole)
+					.onChange(async (v) => {
+						active.chatRole = v.trim() || defaultChatRole(active.id);
+						await this.plugin.saveSettings();
+					});
+				t.inputEl.style.minWidth = "280px";
+			});
+	}
+
+	private renderIdeaMemo(el: HTMLElement): void {
+		this.heading(
+			el,
+			"💡 아이디어 메모",
+			"문장을 선택하고 우클릭 → ‘아이디어 메모로 생성하기’. 선택한 글을 인용으로 담은 새 노트를 만들어 엽니다(원본 노트는 그대로).",
+		);
+
+		const folderSetting = new Setting(el)
+			.setName("메모를 저장할 폴더")
+			.setDesc(
+				"미리 만들어 둔 폴더를 고르세요. 비워 두면 이 기능은 꺼집니다.",
+			)
+			.addText((text) => {
+				text.setPlaceholder("폴더 경로 입력...")
+					.setValue(this.plugin.settings.ideaMemoFolder)
+					.onChange(async (value) => {
+						this.plugin.settings.ideaMemoFolder = value.trim();
+						await this.plugin.saveSettings();
+					});
+				new FolderSuggest(this.app, text.inputEl);
+			})
+			.addButton((btn: ButtonComponent) => {
+				btn.setButtonText("검증").onClick(() => renderFolderStatus());
+			});
+		const folderStatus = folderSetting.descEl.createDiv();
+		const renderFolderStatus = () => {
+			const raw = this.plugin.settings.ideaMemoFolder.trim();
+			if (!raw) {
+				folderStatus.setText("");
+				return;
+			}
+			const folder = this.app.vault.getAbstractFileByPath(normalizePath(raw));
+			if (!(folder instanceof TFolder)) {
+				folderStatus.setText(
+					`❌ 폴더를 찾을 수 없습니다: ${raw} — 옵시디언에서 먼저 만들어 주세요.`,
+				);
+				return;
+			}
+			const n = this.app.vault
+				.getMarkdownFiles()
+				.filter((f) => isUnderFolder(f.path, folder.path)).length;
+			folderStatus.setText(
+				`✅ 폴더 확인: ${folder.path}/ — 노트 ${n}개(하위 폴더 포함)`,
+			);
+		};
+		renderFolderStatus();
+
+		const templateSetting = new Setting(el)
+			.setName("Templater 템플릿 (선택)")
+			.setDesc(
+				"메모를 만든 뒤 자동으로 실행할 템플릿입니다(예: WORD 분류). Templater 플러그인이 필요합니다.",
+			)
+			.addText((text) => {
+				text.setPlaceholder("템플릿 .md 경로 입력...")
+					.setValue(this.plugin.settings.ideaMemoTemplate)
+					.onChange(async (value) => {
+						this.plugin.settings.ideaMemoTemplate = value.trim();
+						await this.plugin.saveSettings();
+					});
+				new FileSuggest(
+					this.app,
+					text.inputEl,
+					templaterTemplatesFolder(this.app),
+				);
+			})
+			.addButton((btn: ButtonComponent) => {
+				btn.setButtonText("검증").onClick(() => renderTemplateStatus());
+			});
+		const templateStatus = templateSetting.descEl.createDiv();
+		const renderTemplateStatus = () => {
+			const raw = this.plugin.settings.ideaMemoTemplate.trim();
+			if (!raw) {
+				templateStatus.setText("");
+				return;
+			}
+			const file = this.app.vault.getAbstractFileByPath(normalizePath(raw));
+			const fileMsg =
+				file instanceof TFile && file.extension === "md"
+					? `✅ 템플릿 확인: ${file.path}`
+					: `❌ 템플릿 파일을 찾을 수 없습니다: ${raw}`;
+			const tpMsg = hasTemplater(this.app)
+				? "✅ Templater 사용 가능"
+				: "❌ Templater가 꺼져 있거나 설치되지 않았습니다 — 템플릿 단계는 건너뜁니다";
+			templateStatus.setText(`${fileMsg} · ${tpMsg}`);
+		};
+		renderTemplateStatus();
+
+		new Setting(el)
+			.setName("콜아웃 종류")
+			.setDesc(
+				"선택한 글을 감싸는 콜아웃 이름입니다(기본 quote). 공백·기호 없이 적습니다.",
+			)
+			.addText((text) => {
+				text.setPlaceholder(DEFAULT_IDEA_CALLOUT)
+					.setValue(this.plugin.settings.ideaMemoCallout)
+					.onChange(async (value) => {
+						this.plugin.settings.ideaMemoCallout = value.trim();
+						await this.plugin.saveSettings();
+					});
+			});
+	}
+
+	// ───────────────────────── 검색 강화 ─────────────────────────
+
+	/** 📚 어휘 사전 — 사전마다 카드 하나(이름·노트 속성·분야·키워드 + [사전 준비하기] + 쓰는 테마). */
+	private renderLexicons(el: HTMLElement): void {
+		const s = this.plugin.settings;
+		this.heading(
+			el,
+			"📚 어휘 사전",
+			"선택 사항입니다(건너뛰어도 검색은 됩니다). 분야별 키워드 목록을 등록해 두면 글에 다른 말로 적혀 있어도(예: ‘거듭남’ → ‘중생’) 그 키워드가 달린 노트를 찾아냅니다.",
+		);
+		for (const lex of s.lexicons) this.renderLexiconCard(el, lex);
+
+		// ＋ 새 어휘 사전 — 만든 사전은 어느 테마에도 자동으로 붙지 않는다(카드에서 켠다).
+		const addEl = el.createDiv({ cls: "wr-cat-add wr-lexicon-add" });
+		let nameC: TextComponent;
+		new Setting(addEl)
+			.setName("＋ 새 어휘 사전")
+			.setDesc("이름을 적고 [추가]를 누르면 카드가 생깁니다. 예: 교리, 개념")
+			.addText((t) => {
+				nameC = t;
+				t.setPlaceholder("사전 이름");
+			})
+			.addButton((btn) => {
+				btn.setButtonText("추가").onClick(async () => {
+					const name = nameC.getValue().trim();
+					if (!name) {
+						new Notice("어휘 사전 이름을 입력해주세요.");
+						return;
+					}
+					if (s.lexicons.some((l) => l.name === name)) {
+						new Notice("같은 이름의 어휘 사전이 이미 있습니다.");
+						return;
+					}
+					s.lexicons.push({
+						id: makeLexiconId(),
+						name,
+						fields: [],
+						domain: "",
+						raw: "",
+						keywords: [],
+						synonyms: {},
+					});
+					await this.plugin.saveSettings();
+					new Notice(
+						`‘${name}’ 어휘 사전을 만들었습니다. 카드에 키워드를 붙여 넣고 [사전 준비하기]를 누르세요.`,
+					);
+					this.display();
+				});
+			});
+	}
+
+	/** 🗑 어휘 사전 삭제 — 설정(전 테마의 lexiconIds 포함)과 DB(노트 매핑·키 임베딩) 모두. 확인 모달 후. */
+	private async deleteLexicon(lex: Lexicon): Promise<void> {
+		// 색인을 불러오기 전에 지우면 노트 매핑·키 임베딩 행이 DB에 고아로 남는다
+		if (!this.plugin.db) {
+			new Notice(
+				"A4P Sermon Desk: 색인을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.",
+			);
+			return;
+		}
+		const s = this.plugin.settings;
+		const users = s.profiles
+			.filter((p) => p.lexiconIds.includes(lex.id))
+			.map((p) => p.name);
+		const ok = await confirmModal(this.app, {
+			title: `‘${lex.name}’ 어휘 사전을 삭제할까요?`,
+			body: `키워드 ${lex.keywords.length}개와 동의어, 키 임베딩, 노트 연결이 지워집니다.${
+				users.length > 0 ? ` 이 사전을 쓰는 테마: ${users.join(", ")}.` : ""
+			} 이 동작은 되돌릴 수 없습니다 — 다시 만들면 처음부터 다시 준비해야 합니다.`,
+			confirmText: "삭제",
+			warning: true,
+		});
+		if (!ok) return;
+		s.lexicons = s.lexicons.filter((l) => l.id !== lex.id);
+		for (const p of s.profiles) {
+			p.lexiconIds = p.lexiconIds.filter((id) => id !== lex.id);
+		}
+		const db = this.plugin.db;
+		if (db) {
+			db.run("DELETE FROM note_lexicon_keys WHERE lexicon_id = ?", [lex.id]);
+			db.run("DELETE FROM key_embeddings WHERE scope = ?", [lexScope(lex.id)]);
+			this.plugin.markDbDirty();
+			await this.plugin.persistDb();
+		}
+		await this.plugin.saveSettings();
+		this.plugin.rerunRecallViewsSearch();
+		new Notice(`‘${lex.name}’ 어휘 사전을 삭제했습니다.`);
+		this.display();
+	}
+
+	private renderLexiconCard(containerEl: HTMLElement, lex: Lexicon): void {
+		const s = this.plugin.settings;
+		const groupEl = containerEl.createDiv({
+			cls: "wr-group wr-group-lexicon",
+		});
+		const header = groupEl.createDiv({ cls: "wr-group-header" });
+		header.createSpan({ text: "📚", cls: "wr-group-icon" });
+		const titleEl = header.createSpan({ text: lex.name });
+		const delBtn = header.createEl("button", {
+			text: "🗑 삭제",
+			cls: "wr-lexicon-del",
+			title: "이 어휘 사전을 삭제합니다 (키워드·동의어·키 임베딩·노트 연결 포함)",
+		});
+		delBtn.addEventListener("click", () => void this.deleteLexicon(lex));
+
+		// 이름·노트 속성·분야 — 입력마다 저장만 하고 display()는 부르지 않는다(포커스 유지).
+		new Setting(groupEl).setName("이름").addText((t) =>
+			t.setValue(lex.name).onChange(async (v) => {
+				const name = v.trim();
+				if (!name) return;
+				lex.name = name;
+				titleEl.setText(name);
+				await this.plugin.saveSettings();
+			}),
+		);
+		new Setting(groupEl)
+			.setName("노트 속성 이름")
+			.setDesc(
+				"노트 속성(프런트매터) 중 이 사전의 키워드를 적어 두는 칸의 이름입니다. 쉼표로 여러 개. ‘tags’를 넣으면 태그도 함께 봅니다.",
+			)
+			.addText((t) =>
+				t
+					.setPlaceholder("doctrine")
+					.setValue(lex.fields.join(", "))
+					.onChange(async (v) => {
+						lex.fields = v
+							.split(",")
+							.map((f) => f.trim())
+							.filter((f) => f.length > 0);
+						await this.plugin.saveSettings();
+						renderStatus();
+					}),
+			);
+		new Setting(groupEl)
+			.setName("분야")
+			.setDesc("동의어를 만들 때 AI에게 알려 줄 분야입니다.")
+			.addText((t) =>
+				t
+					.setPlaceholder("한국 기독교 신학")
+					.setValue(lex.domain)
+					.onChange(async (v) => {
+						lex.domain = v.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(groupEl)
+			.setName("키워드 목록")
+			.setDesc(
+				"분류표나 목록을 그대로 붙여 넣으세요. [[키워드]] 또는 \"키워드\" 모양을 알아보고, 앞에 붙은 이모지는 떼어 냅니다.",
+			);
+		const ta = groupEl.createEl("textarea", { cls: "wr-lexicon-raw" });
+		ta.value = lex.raw;
+		ta.rows = 6;
+		ta.addEventListener("input", () => renderStatus());
+
+		const statusEl = groupEl.createEl("p", { cls: "wr-lexicon-status" });
+		let prepBtn: ButtonComponent | null = null;
+		// 안내 문구와 버튼 강조를 같은 판정으로 — 할 일이 있을 때만 강조한다
+		const renderStatus = () => {
+			const db = this.plugin.db;
+			const total = lex.keywords.length;
+			const synDone = lex.keywords.filter(
+				(k) => (lex.synonyms[k]?.length ?? 0) > 0,
+			).length;
+			const embedded = db
+				? getEmbeddedKeys(db, lexScope(lex.id), EMBEDDING_MODEL).size
+				: 0;
+			const lastAt = db
+				? getMaxEmbeddedAt(db, lexScope(lex.id), EMBEDDING_MODEL)
+				: 0;
+			const hasKey = s.openaiApiKey.trim().length > 0;
+			const edited = ta.value !== lex.raw;
+			const unlinked =
+				!!db &&
+				(getMeta(db, DOCTRINE_FP_KEY) ?? "") !== lexiconIndexFingerprint(s);
+			const numbers = `키워드 ${count(total)}개 · 동의어 ${count(synDone)}/${count(total)} · 임베딩 ${count(Math.min(embedded, total))}/${count(total)}`;
+
+			let text: string;
+			let recommend = false;
+			if (edited) {
+				text =
+					"✏️ 키워드 목록이 바뀌었습니다 — [사전 준비하기]를 눌러야 반영됩니다.";
+				recommend = true;
+			} else if (total === 0) {
+				text = "키워드 목록을 붙여 넣고 [사전 준비하기]를 누르세요.";
+			} else if (unlinked) {
+				text = `⚠️ 바뀐 내용이 아직 노트에 연결되지 않았습니다 — [사전 준비하기]를 누르세요. (${numbers})`;
+				recommend = true;
+			} else if (!hasKey && (synDone < total || embedded < total)) {
+				text = `키워드 ${count(total)}개가 노트와 연결되어 있습니다. ‘기본’ 탭에 API 키를 넣고 [사전 준비하기]를 누르면 비슷한 말로도 찾게 됩니다.`;
+			} else if (embedded < total || synDone === 0) {
+				text = `⚠️ 준비가 덜 됐습니다 — [사전 준비하기]를 누르세요. (${numbers})`;
+				recommend = true;
+			} else {
+				text = `✅ 준비 완료 — ${numbers}${lastAt ? ` (${agoText(lastAt)})` : ""}`;
+			}
+			if (
+				total > 0 &&
+				!s.profiles.some((p) => p.lexiconIds.includes(lex.id))
+			) {
+				text += " ⚠️ 이 사전을 쓰는 테마가 없습니다 — 아래에서 테마를 켜세요.";
+			}
+			statusEl.setText(text);
+			if (prepBtn) {
+				if (recommend) prepBtn.setCta();
+				else prepBtn.removeCta();
+			}
+		};
+
+		new Setting(groupEl)
+			.setName("사전 준비하기")
+			.setDesc(
+				"키워드 읽기 → 동의어 만들기(AI) → 임베딩 → 노트와 연결까지 한 번에 합니다. 동의어와 임베딩에 소액의 OpenAI 비용이 듭니다.",
+			)
+			.addButton((btn) => {
+				prepBtn = btn;
+				btn.setButtonText("사전 준비하기").onClick(async () => {
+					btn.setDisabled(true);
+					await this.prepareLexicon(lex, ta.value, (label) =>
+						btn.setButtonText(label),
+					);
+					this.display();
+				});
+			});
+
+		const themeSetting = new Setting(groupEl)
+			.setName("이 사전을 쓰는 테마")
+			.setDesc("켠 테마로 검색할 때만 이 사전을 씁니다.");
+		for (const p of s.profiles) {
+			const label = themeSetting.controlEl.createEl("label", {
+				cls: "wr-check",
+			});
+			const cb = label.createEl("input", { type: "checkbox" });
+			cb.checked = p.lexiconIds.includes(lex.id);
+			label.appendText(p.name);
+			cb.addEventListener("change", async () => {
+				if (cb.checked) {
+					if (!p.lexiconIds.includes(lex.id)) p.lexiconIds.push(lex.id);
+				} else {
+					p.lexiconIds = p.lexiconIds.filter((id) => id !== lex.id);
+				}
+				await this.plugin.saveSettings();
+				this.plugin.rerunRecallViewsSearch();
+				renderStatus();
+			});
+		}
+
+		renderStatus();
+	}
+
+	/**
+	 * [사전 준비하기] — 키워드 읽기 → 동의어(없는 것만) → 키 임베딩(전체) → 노트 연결(색인 업데이트).
+	 * API 키가 없으면 동의어·임베딩을 건너뛰고 키워드와 노트 연결까지만 한다.
+	 */
+	private async prepareLexicon(
+		lex: Lexicon,
+		raw: string,
+		setLabel: (label: string) => void,
+	): Promise<void> {
+		const plugin = this.plugin;
+		lex.raw = raw;
+		lex.keywords = parseDoctrineRaw(raw);
+		await plugin.saveSettings();
+		const total = lex.keywords.length;
+		if (total === 0) {
+			new Notice(
+				"A4P Sermon Desk: 키워드를 찾지 못했습니다 — [[키워드]] 또는 \"키워드\" 모양으로 붙여 넣어 주세요.",
+			);
+			return;
+		}
+
+		const apiKey = plugin.settings.openaiApiKey.trim();
+		if (apiKey) {
+			try {
+				lex.synonyms = await generateSynonyms(
+					lex.keywords,
+					apiKey,
+					lex.synonyms,
+					lex.domain,
+					(p: SynonymProgress) =>
+						setLabel(`동의어 만드는 중 ${p.done}/${p.total}`),
+				);
+				await plugin.saveSettings();
+				// 재색인·압축과 겹치지 않게 DB 작업 잠금 안에서 돈다
+				await plugin.withBusy(async () => {
+					const db = await plugin.whenDbReady();
+					if (!db) return;
+					plugin.markDbDirty();
+					await embedLexiconKeys(db, lex, apiKey, (p: LexiconProgress) =>
+						setLabel(`임베딩 중 ${p.done}/${p.total}`),
+					);
+					await plugin.persistDb();
+				});
+			} catch (e) {
+				console.error("[a4p-sermon-desk] lexicon prepare", e);
+				new Notice(
+					`A4P Sermon Desk: 사전 준비가 중간에 멈췄습니다 — ${e instanceof Error ? e.message : String(e)}. 다시 누르면 이어서 합니다.`,
+					10000,
+				);
+				return;
+			}
+		}
+
+		setLabel("노트와 연결하는 중…");
+		await plugin.runReindex();
+		new Notice(
+			apiKey
+				? `A4P Sermon Desk: ‘${lex.name}’ 사전 준비 완료 — 키워드 ${count(total)}개`
+				: `A4P Sermon Desk: ‘${lex.name}’ 키워드 ${count(total)}개를 노트와 연결했습니다. API 키를 넣고 다시 누르면 동의어·임베딩도 만듭니다.`,
+		);
+	}
+
+	private renderTagEmbeddings(el: HTMLElement): void {
+		this.heading(el, "🏷️ 태그");
+
+		const computeCounts = () => {
+			const db = this.plugin.db;
+			if (!db)
+				return { total: 0, embedded: 0, pending: 0, db: null, lastAt: 0 };
+			const total = getDistinctTagKeys(db).length;
+			const embedded = getEmbeddedKeys(db, TAG_SCOPE, EMBEDDING_MODEL).size;
+			const lastAt = getMaxEmbeddedAt(db, TAG_SCOPE, EMBEDDING_MODEL);
+			return {
+				total,
+				embedded,
+				pending: Math.max(0, total - embedded),
+				db,
+				lastAt,
+			};
+		};
+
+		const setting = new Setting(el)
+			.setName("태그 임베딩")
+			.setDesc(
+				"노트의 태그를 뜻이 가까운 말로도 찾게 합니다. 새 태그를 달았다면 ‘기본’ 탭의 [색인 업데이트]를 한 뒤 여기서 눌러 주세요.",
+			);
+		const statusEl = setting.descEl.createDiv();
+		let embedBtn: ButtonComponent | null = null;
+		// 안내 문구와 버튼(이름·강조)을 같은 판정으로
+		const refresh = () => {
+			const { total, pending, db, lastAt } = computeCounts();
+			let text: string;
+			let label = "태그 임베딩하기";
+			let enabled = false;
+			if (!db) {
+				text = "⏳ 색인을 불러오는 중입니다.";
+			} else if (total === 0) {
+				text = "아직 색인된 태그가 없습니다 — 먼저 [색인 업데이트]를 하세요.";
+			} else if (pending === 0) {
+				text = `✅ 태그 ${count(total)}개 완료${lastAt ? ` (${agoText(lastAt)})` : ""}`;
+				label = "최신 상태";
+			} else {
+				text = `⚠️ 태그 ${count(total)}개 중 ${count(pending)}개가 아직 임베딩되지 않았습니다.`;
+				label = `태그 임베딩하기 (${count(pending)}개)`;
+				enabled = true;
+			}
+			statusEl.setText(text);
+			if (embedBtn) {
+				embedBtn.setButtonText(label).setDisabled(!enabled);
+				if (enabled) embedBtn.setCta();
+				else embedBtn.removeCta();
+			}
+		};
+
+		setting.addButton((btn: ButtonComponent) => {
+			embedBtn = btn;
+			// 재색인·압축과 겹치지 않게 DB 작업 잠금 안에서 돈다
+			btn.onClick(() => this.plugin.withBusy(async () => {
+				const db = this.plugin.db;
+				if (!db) return;
+				const apiKey = this.plugin.settings.openaiApiKey;
+				const startEmbedded = computeCounts().embedded;
+				btn.setDisabled(true);
+				try {
+					this.plugin.markDbDirty();
+					const res = await embedTagKeys(
+						db,
+						apiKey,
+						(p: LexiconProgress) => {
+							btn.setButtonText(
+								`임베딩 중 ${startEmbedded + p.done}/${startEmbedded + p.total}`,
+							);
+						},
+					);
+					await this.plugin.persistDb();
+					new Notice(
+						`태그 임베딩 완료: ${res.embedded}개 신규 / ${res.skipped}개 기존`,
+					);
+				} catch (e) {
+					if (e instanceof MissingApiKeyError) {
+						new Notice(e.message);
+					} else {
+						console.error("[a4p-sermon-desk] tag embed", e);
+						new Notice(
+							`태그 임베딩 실패: ${e instanceof Error ? e.message : String(e)}`,
+						);
+					}
+				} finally {
+					refresh();
+				}
+			}));
+		});
+		refresh();
+	}
+
+	/** 🔤 보호 단어 — garu 오분해 보완. 어휘 사전 키워드·동의어는 자동, 직접 추가 가능. */
+	private renderProtectedTerms(el: HTMLElement): void {
+		const s = this.plugin.settings;
+		this.heading(
+			el,
+			"🔤 보호 단어",
+			"한국어 분석기가 낱말을 잘못 쪼갤 때가 있습니다(예: ‘거룩해지는’에서 ‘거룩’이 사라짐). 여기 넣은 단어는 항상 검색어로 살립니다. 어휘 사전의 키워드·동의어는 자동으로 포함됩니다.",
+		);
+		const auto = deriveProtectedTerms({
+			lexicons: s.lexicons,
+			protectedTerms: [],
+		}).length;
+
+		const termsSetting = new Setting(el)
+			.setName("직접 추가할 단어")
+			.addTextArea((ta) => {
+				ta.setPlaceholder("거룩\n회개\n십자가")
+					.setValue(s.protectedTerms.join("\n"))
+					.onChange(async (value) => {
+						this.plugin.settings.protectedTerms = parseProtectedInput(value);
+						await this.plugin.saveSettings();
+						renderCount();
+						renderStatus();
+					});
+				ta.inputEl.rows = 4;
+			});
+		const renderCount = () => {
+			const total = deriveProtectedTerms(this.plugin.settings).length;
+			termsSetting.setDesc(
+				`줄바꿈이나 쉼표로 구분하고, 공백 없는 한 단어로 적습니다. 지금 보호 단어 ${count(total)}개(자동 ${count(auto)}개 + 직접 ${count(this.plugin.settings.protectedTerms.length)}개).`,
+			);
+		};
+		renderCount();
+
+		const recalc = new Setting(el).setName("보호 단어 반영");
+		let retokenizeBtn: ButtonComponent | null = null;
+		// 안내 문구와 버튼(이름·강조)을 같은 판정으로 — 반영이 필요할 때만 강조한다
+		const renderStatus = () => {
+			const db = this.plugin.db;
+			const chunks = db ? dbNum(db, "SELECT COUNT(*) FROM chunks") : 0;
+			let text: string;
+			let label = "반영하기";
+			let recommend = false;
+			let running = false;
+			if (!db || chunks === 0) {
+				text = "색인이 아직 없습니다 — [색인 업데이트] 때 보호 단어가 함께 반영됩니다.";
+			} else if (this.plugin.retokenizing) {
+				// 진행 기록이 있어도 '멈춤'이 아니다 — 지금 도는 중
+				text = "⏳ 반영하는 중입니다 — 진행은 오른쪽 위 알림에 보입니다.";
+				label = "반영 중…";
+				running = true;
+			} else {
+				const fp = this.plugin.protectedFp();
+				const paused = readRetokenizeProgress(db, fp);
+				if (getMeta(db, PROTECTED_FP_KEY) === fp) {
+					text = "✅ 보호 단어가 색인에 반영되어 있습니다.";
+				} else if (paused) {
+					const left = Math.max(0, chunks - paused.done);
+					text = `⏸ 중간에 멈췄습니다 — ${count(chunks)}개 중 ${count(paused.done)}개 완료. 버튼을 누르면 남은 ${count(left)}개만 이어서 합니다.`;
+					label = `이어서 반영 (남은 ${count(left)}개)`;
+					recommend = true;
+				} else {
+					text = "⚠️ 보호 단어가 바뀌었습니다 — [반영하기]를 누르거나 ‘기본’ 탭에서 [색인 업데이트]를 하면 함께 반영됩니다. API 비용은 없습니다. 단어를 더한 것은 몇 초면 끝나고, 뺀 단어가 있으면 그 단어가 든 조각만 다시 분석합니다.";
+					recommend = true;
+				}
+			}
+			recalc.setDesc(text);
+			if (retokenizeBtn) {
+				retokenizeBtn.setButtonText(label).setDisabled(running);
+				if (recommend) retokenizeBtn.setCta();
+				else retokenizeBtn.removeCta();
+			}
+		};
+		recalc.addButton((btn) => {
+			retokenizeBtn = btn;
+			btn.onClick(async () => {
+				btn.setButtonText("반영 중…").setDisabled(true);
+				await this.plugin.runRetokenize();
+				this.display();
+			});
+		});
+		renderStatus();
+	}
+
+	// ───────────────────────── 관리 ─────────────────────────
+
+	/** 색인 현황 · 전체 재색인 · 색인 압축 — 평소에는 누를 일이 없는 것들. */
+	private renderIndexAdmin(el: HTMLElement): void {
+		const db = this.plugin.db;
+		if (!db) {
+			this.heading(
+				el,
+				"🗂 색인",
+				this.plugin.dbStatus === "failed"
+					? "⚠️ 색인 파일을 불러오지 못했습니다. 옵시디언을 다시 시작해 보세요."
+					: "⏳ 색인 파일을 불러오는 중입니다. 다 불러오면 이 화면이 저절로 바뀝니다.",
+			);
+			return;
+		}
+		const pageSize = dbNum(db, "PRAGMA page_size");
+		const sizeBytes = dbNum(db, "PRAGMA page_count") * pageSize;
+		const freeBytes = dbNum(db, "PRAGMA freelist_count") * pageSize;
+		this.heading(
+			el,
+			"🗂 색인",
+			`지금 색인: ${mb(sizeBytes)}MB — 노트 ${count(dbNum(db, "SELECT COUNT(*) FROM notes"))}개 · 조각 ${count(dbNum(db, "SELECT COUNT(*) FROM chunks"))}개 · 임베딩 ${count(dbNum(db, "SELECT COUNT(*) FROM embeddings"))}개`,
+		);
+
+		new Setting(el)
+			.setName("전체 재색인")
+			.setDesc(
+				"색인을 모두 지우고 처음부터 다시 만듭니다. 임베딩도 전부 새로 만들어 API 비용이 듭니다. 평소에는 ‘기본’ 탭의 [색인 업데이트]로 충분합니다.",
+			)
+			.addButton((btn) => {
+				btn.setButtonText("전체 재색인")
+					.setWarning()
+					.onClick(async () => {
+						btn.setButtonText("전체 재색인 중…").setDisabled(true);
+						await this.plugin.runReindex(true);
+						this.display();
+					});
+			});
+
+		// 압축을 권하는 조건 — 안내 문구와 버튼 강조가 같은 조건을 쓴다
+		const worthCompacting =
+			freeBytes >= COMPACT_MIN_FREE_BYTES &&
+			freeBytes >= sizeBytes * COMPACT_MIN_FREE_RATIO;
+		const compact = new Setting(el).setName("색인 압축");
+		if (!isCompactAvailable()) {
+			compact.setDesc(
+				`${worthCompacting ? `비어 있는 공간이 ${mb(freeBytes)}MB 있습니다. ` : ""}색인 압축은 최신 옵시디언 설치 파일에서만 쓸 수 있습니다(obsidian.md에서 새로 내려받아 설치).`,
+			);
+			return;
+		}
+		compact
+			.setDesc(
+				`${worthCompacting ? `⚠️ 비어 있는 공간이 ${mb(freeBytes)}MB 있습니다 — 눌러서 줄이세요. ` : ""}폴더를 줄이거나 노트를 지운 뒤 남는 빈 공간을 걷어내 색인 파일을 줄입니다. 내용은 그대로이고 API 비용이 없으며, 직전 파일은 index.db.bak로 남습니다.`,
+			)
+			.addButton((btn) => {
+				btn.setButtonText("색인 압축").onClick(async () => {
+					btn.setButtonText("압축 중…").setDisabled(true);
+					await this.plugin.runCompact();
+					this.display();
+				});
+				if (worthCompacting) btn.setCta();
+			});
+	}
+
+	private renderReset(el: HTMLElement): void {
+		this.heading(el, "초기화");
+		new Setting(el)
 			.setName("폴더 설정 초기화")
 			.setDesc(
-				"검색 대상 폴더·테마별 가중치·제외 폴더만 기본값으로 되돌립니다. API 키, 어휘 사전(키워드·동의어), 채팅·삽입·표시 설정은 그대로 둡니다. 되돌린 뒤 폴더를 다시 추가하고 [재색인 (변경분만)]을 눌러주세요.",
+				"검색할 폴더·테마별 점수·제외 폴더만 처음 상태로 되돌립니다. API 키, 어휘 사전, 채팅·메모 설정은 그대로 둡니다.",
 			)
 			.addButton((btn: ButtonComponent) => {
 				btn.setButtonText("초기화")

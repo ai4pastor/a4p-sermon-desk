@@ -27,6 +27,12 @@ import {
 	type CompactResult,
 } from "./db/persistence";
 import { retokenizeAllChunks, runIndex } from "./indexer/indexer";
+import {
+	getMeta,
+	setMeta,
+	PROTECTED_FP_KEY,
+	PROTECTED_TERMS_KEY,
+} from "./db/meta";
 import { remainingText } from "./eta";
 import {
 	deleteNoteRows,
@@ -218,7 +224,7 @@ export default class WeightedRecallPlugin extends Plugin {
 		);
 
 		// 볼트 삭제·이름 변경을 색인에 즉시 반영(행만 정리, 저장은 지연). 생성·수정은
-		// 형태소·임베딩 비용 때문에 [재색인 (변경분만)] 버튼이 담당한다.
+		// 형태소·임베딩 비용 때문에 [색인 업데이트] 버튼이 담당한다.
 		// DB를 불러오기 전에 들어온 이벤트는 대기열에 쌓였다가 불러온 뒤 반영된다.
 		this.registerEvent(
 			this.app.vault.on("delete", (file) => this.onVaultDelete(file)),
@@ -582,6 +588,20 @@ export default class WeightedRecallPlugin extends Plugin {
 			console.log(`[a4p-sermon-desk] db loaded, schema=${version}`);
 		}
 
+		// 보호 단어 목록을 남기지 않던 버전의 색인 — 지문이 지금 설정과 같으면 목록을 채워 둔다
+		// (나중에 단어를 뺐을 때 무엇이 빠졌는지 알 수 있게).
+		if (
+			getMeta(db, PROTECTED_FP_KEY) === this.protectedFp() &&
+			getMeta(db, PROTECTED_TERMS_KEY) === null
+		) {
+			setMeta(
+				db,
+				PROTECTED_TERMS_KEY,
+				JSON.stringify(deriveProtectedTerms(this.settings)),
+			);
+			this.dbDirty = true;
+		}
+
 		// 설정 마이그레이션이 일어났다면, 기존 인덱스의 그룹/가중치를 비파괴적으로 재적용
 		if (this.migratedThisLoad) {
 			try {
@@ -908,7 +928,7 @@ export default class WeightedRecallPlugin extends Plugin {
 		return protectedFingerprint(deriveProtectedTerms(this.settings));
 	}
 
-	/** 형태소 색인(chunk_terms)만 재계산 — 임베딩 유지, API 비용 0. 설정 탭 버튼이 호출. */
+	/** 보호 단어 변경을 형태소 색인에 반영 — 임베딩 유지, API 비용 0. 설정 탭 버튼이 호출. */
 	async runRetokenize(): Promise<void> {
 		return this.withBusy(async () => {
 			await this.whenDbReady();
@@ -916,61 +936,70 @@ export default class WeightedRecallPlugin extends Plugin {
 				new Notice("A4P Sermon Desk: DB가 로드되지 않았습니다");
 				return;
 			}
-			const progress = new Notice(
-				"A4P Sermon Desk: 형태소 모델 로드 중…",
-				0,
-			);
-			this.retokenizing = true;
-			try {
-				await preloadMorpheme();
-				this.applyProtectedTerms();
-				this.dbDirty = true;
-				const startedAt = Date.now();
-				let startDone = -1;
-				let lastSave = startedAt;
-				const r = await retokenizeAllChunks(
-					this.db,
-					this.protectedFp(),
-					(done, total) => {
-						if (startDone < 0) startDone = done;
-						const eta = remainingText(
-							done - startDone,
-							Date.now() - startedAt,
-							total - done,
-						);
-						progress.setMessage(
-							`A4P Sermon Desk: 형태소 색인 재계산 ${done}/${total}${eta ? ` · ${eta}` : ""} — 중간에 옵시디언을 꺼도 다시 누르면 이어서 합니다`,
-						);
-					},
-					async () => {
-						// 배치 COMMIT 직후(트랜잭션 밖) — 몇 분마다 디스크에 남겨야 꺼져도 이어서 할 수 있다
-						this.dbDirty = true;
-						if (Date.now() - lastSave < RETOKENIZE_SAVE_EVERY_MS) return;
-						await this.persistDb();
-						lastSave = Date.now();
-					},
-				);
-				await this.persistDb();
-				progress.hide();
-				new Notice(
-					r.resumedFrom > 0
-						? `A4P Sermon Desk: 형태소 색인 재계산 완료 — 청크 ${r.chunks}개(멈췄던 ${r.resumedFrom}개 다음부터 이어서, 임베딩 유지)`
-						: `A4P Sermon Desk: 형태소 색인 재계산 완료 — 청크 ${r.chunks}개, 토큰 ${r.terms}개 (임베딩 유지)`,
-				);
-			} catch (e) {
-				progress.hide();
-				// 플러그인이 꺼지며 DB가 닫힌 경우 — 끝난 배치까지는 저장되고 다시 누르면 이어서 한다
-				if (this.unloaded) return;
-				new Notice(
-					`A4P Sermon Desk: 형태소 색인 재계산 실패 — ${(e as Error).message}`,
-				);
-				console.error("[a4p-sermon-desk] retokenize failed", e);
-			} finally {
-				this.retokenizing = false;
-				// 도는 사이 설정 탭을 다시 열었으면 '진행 중' 표시가 남아 있다 — 끝난 상태로 다시 그린다
-				if (!this.unloaded) this.settingTab?.refreshIfShown();
-			}
+			await this.syncProtected(this.db);
 		});
+	}
+
+	/**
+	 * 보호 단어를 색인에 맞춘다(잠금은 호출자가 잡는다). 단어를 더한 것은 분석기 없이 몇 초,
+	 * 뺀 단어가 있으면 그 단어가 든 청크만 분석기로 다시 계산한다.
+	 */
+	private async syncProtected(db: Database): Promise<void> {
+		const progress = new Notice("A4P Sermon Desk: 보호 단어 반영 중…", 0);
+		this.retokenizing = true;
+		try {
+			this.applyProtectedTerms();
+			this.dbDirty = true;
+			const startedAt = Date.now();
+			let startDone = -1;
+			let lastSave = startedAt;
+			const r = await retokenizeAllChunks(
+				db,
+				this.protectedFp(),
+				(done, total) => {
+					if (startDone < 0) startDone = done;
+					const eta = remainingText(
+						done - startDone,
+						Date.now() - startedAt,
+						total - done,
+					);
+					progress.setMessage(
+						`A4P Sermon Desk: 보호 단어 반영 ${done}/${total}${eta ? ` · ${eta}` : ""} — 중간에 옵시디언을 꺼도 다시 누르면 이어서 합니다`,
+					);
+				},
+				async () => {
+					// 배치 COMMIT 직후(트랜잭션 밖) — 몇 분마다 디스크에 남겨야 꺼져도 이어서 할 수 있다
+					this.dbDirty = true;
+					if (Date.now() - lastSave < RETOKENIZE_SAVE_EVERY_MS) return;
+					await this.persistDb();
+					lastSave = Date.now();
+				},
+				deriveProtectedTerms(this.settings),
+			);
+			await this.persistDb();
+			progress.hide();
+			const detail =
+				r.reanalyzed > 0
+					? `뺀 단어가 든 조각 ${r.reanalyzed}개는 다시 분석`
+					: `토큰 ${r.terms}개 보충`;
+			new Notice(
+				r.resumedFrom > 0
+					? `A4P Sermon Desk: 보호 단어 반영 완료 — 조각 ${r.chunks}개(멈췄던 ${r.resumedFrom}개 다음부터 이어서, ${detail})`
+					: `A4P Sermon Desk: 보호 단어 반영 완료 — 조각 ${r.chunks}개 확인, ${detail} (임베딩 유지)`,
+			);
+		} catch (e) {
+			progress.hide();
+			// 플러그인이 꺼지며 DB가 닫힌 경우 — 끝난 배치까지는 저장되고 다시 누르면 이어서 한다
+			if (this.unloaded) return;
+			new Notice(
+				`A4P Sermon Desk: 보호 단어 반영 실패 — ${(e as Error).message}`,
+			);
+			console.error("[a4p-sermon-desk] retokenize failed", e);
+		} finally {
+			this.retokenizing = false;
+			// 도는 사이 설정 탭을 다시 열었으면 '진행 중' 표시가 남아 있다 — 끝난 상태로 다시 그린다
+			if (!this.unloaded) this.settingTab?.refreshIfShown();
+		}
 	}
 
 	/** 재색인(기본 변경분만, force면 전체) — 설정 탭 버튼이 호출. */
@@ -996,6 +1025,7 @@ export default class WeightedRecallPlugin extends Plugin {
 					{
 						force,
 						protectedFp: this.protectedFp(),
+						protectedTerms: deriveProtectedTerms(this.settings),
 						onProgress: (done, total) =>
 							progress.setMessage(
 								`A4P Sermon Desk: 인덱싱 ${done}/${total}`,
@@ -1028,45 +1058,11 @@ export default class WeightedRecallPlugin extends Plugin {
 				console.error("[a4p-sermon-desk] reindex failed", e);
 				return;
 			}
+			// 보호 단어가 바뀌어 있으면 여기서 함께 맞춘다 — 따로 버튼을 누르지 않아도 되게
+			if (getMeta(this.db, PROTECTED_FP_KEY) !== this.protectedFp()) {
+				await this.syncProtected(this.db);
+			}
 			await this.runEmbedding(false);
-		});
-	}
-
-	/** 경량 재적용 — 재색인 없이 기존 인덱스의 그룹/가중치만 갱신. */
-	async runReapply(): Promise<void> {
-		return this.withBusy(async () => {
-			await this.whenDbReady();
-			if (!this.db) {
-				new Notice("A4P Sermon Desk: DB가 로드되지 않았습니다");
-				return;
-			}
-			try {
-				this.dbDirty = true;
-				const scopePaths = scanVault(this.app, this.settings).map(
-					(r) => r.path,
-				);
-				const r = reapplyFolderSettings(
-					this.db,
-					this.settings,
-					scopePaths,
-				);
-				await this.persistDb();
-				if (r.missing > 0) {
-					new Notice(
-						`A4P Sermon Desk: 폴더 설정 재적용 — ${r.updated}개 노트. ⚠️ 새로 검색 범위에 들어온 노트 ${r.missing}개는 아직 색인되지 않았습니다 — [재색인 (변경분만)]을 눌러주세요.`,
-						10000,
-					);
-				} else {
-					new Notice(
-						`A4P Sermon Desk: 폴더 설정 재적용 — ${r.updated}개 노트`,
-					);
-				}
-			} catch (e) {
-				new Notice(
-					`A4P Sermon Desk: 재적용 실패 — ${(e as Error).message}`,
-				);
-				console.error("[a4p-sermon-desk] reapply failed", e);
-			}
 		});
 	}
 

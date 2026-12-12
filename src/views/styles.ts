@@ -935,9 +935,6 @@ export const WR_STYLES = `
 	font-weight: 500;
 	padding: 2px 10px;
 }
-.wr-group-lexicon h4 {
-	margin: 18px 0 4px;
-}
 .wr-group-header {
 	display: flex;
 	align-items: center;
@@ -960,25 +957,15 @@ export const WR_STYLES = `
 .wr-cat-list {
 	display: flex;
 	flex-direction: column;
-	gap: 10px;
+	gap: 6px;
 }
-.wr-cat-card {
-	padding: 12px 14px;
-	background: var(--background-primary);
-	border: 1px solid var(--background-modifier-border);
-	border-radius: 10px;
-	transition: border-color 0.15s ease, box-shadow 0.15s ease;
+.wr-cat-list .setting-item {
+	padding-top: 8px;
+	padding-bottom: 8px;
 }
-.wr-cat-card:hover {
-	border-color: var(--background-modifier-border-hover);
-	box-shadow: 0 2px 6px rgba(0,0,0,0.08);
-}
-.wr-cat-card .setting-item {
-	border-top: none;
-	padding: 6px 0;
-}
-.wr-cat-card .setting-item:first-of-type {
-	padding-top: 0;
+/* 옵시디언 1.16부터 슬라이더가 값을 따로 보여 준다 — 점수는 '0 · 제외'까지 적는 우리 표시 하나만 둔다 */
+.wr-cat-list .slider-value {
+	display: none;
 }
 .wr-group-internal .wr-cat-add {
 	border-color: var(--interactive-accent);
@@ -1006,81 +993,95 @@ export const WR_STYLES = `
 	padding: 3px 8px !important;
 }
 
-.wr-embed-card {
+.wr-tabs {
+	display: flex;
+	gap: 4px;
+	margin: 4px 0 18px;
+	padding: 4px;
 	border: 1px solid var(--background-modifier-border);
-	border-radius: 8px;
-	padding: 12px 14px;
-	margin: 8px 0 16px;
+	border-radius: 10px;
 	background: var(--background-secondary);
-	transition: border-color 0.15s, background 0.15s;
 }
-.wr-embed-card.is-complete {
-	border-color: var(--color-green, #2eb88a);
+.wr-tabs .wr-tab {
+	flex: 1;
+	height: auto;
+	padding: 8px 10px;
+	border: none;
+	border-radius: 7px;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: var(--font-ui-medium);
+	cursor: pointer;
 }
-.wr-embed-card.is-running {
-	border-color: var(--interactive-accent);
+.wr-tabs .wr-tab:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
 }
-.wr-embed-card.is-pending {
-	border-color: var(--color-yellow, #d4a72c);
+.wr-tabs .wr-tab.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
 }
-.wr-embed-head {
+.wr-status {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	font-weight: 600;
-	margin-bottom: 6px;
-}
-.wr-embed-icon {
-	font-size: 14px;
-}
-.wr-embed-progress {
-	width: 100%;
-	height: 8px;
-	margin: 4px 0;
-	border-radius: 4px;
-	overflow: hidden;
-	-webkit-appearance: none;
-	appearance: none;
-	border: none;
-}
-.wr-embed-progress::-webkit-progress-bar {
-	background: var(--background-modifier-border);
-	border-radius: 4px;
-}
-.wr-embed-progress::-webkit-progress-value {
-	background: var(--interactive-accent);
-	border-radius: 4px;
-	transition: width 0.2s;
-}
-.wr-embed-card.is-complete .wr-embed-progress::-webkit-progress-value {
-	background: var(--color-green, #2eb88a);
-}
-.wr-embed-meta {
-	font-size: 12px;
-	color: var(--text-muted);
-	display: flex;
-	justify-content: space-between;
-	gap: 12px;
-	margin-top: 4px;
-}
-.wr-sync-banner {
-	margin: 8px 0 12px;
-	padding: 10px 12px;
+	gap: 16px;
+	margin-bottom: 18px;
+	padding: 14px 16px;
 	border: 1px solid var(--background-modifier-border);
-	border-radius: 8px;
+	border-left: 4px solid var(--text-muted);
+	border-radius: 10px;
 	background: var(--background-secondary);
 }
-.wr-onboarding-title {
-	font-weight: 600;
+.wr-status.is-ok {
+	border-left-color: var(--color-green, #2eb88a);
+}
+.wr-status.is-todo {
+	border-left-color: var(--interactive-accent);
+}
+.wr-status.is-warn {
+	border-left-color: var(--color-yellow, #d4a72c);
+}
+.wr-status-text {
+	flex: 1;
+	min-width: 0;
+}
+.wr-status-title {
 	font-size: var(--font-ui-medium);
-	margin: 0 0 6px;
+	font-weight: 700;
+	margin-bottom: 4px;
 }
-.wr-onboarding-steps {
-	margin: 6px 0;
-	padding-left: 1.4em;
+.wr-status-detail {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	line-height: 1.5;
 }
-.wr-onboarding-steps li {
-	margin: 2px 0;
+.wr-status-detail + .wr-status-detail {
+	margin-top: 6px;
+}
+.wr-status button {
+	flex-shrink: 0;
+}
+.wr-lexicon-raw {
+	width: 100%;
+	margin-bottom: 8px;
+	padding: 8px;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+}
+.wr-lexicon-status {
+	margin: 4px 0 8px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	line-height: 1.5;
+}
+.wr-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: 12px;
+	white-space: nowrap;
 }
 .wr-syn-list {
 	display: flex;

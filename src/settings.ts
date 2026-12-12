@@ -7,13 +7,11 @@ export type SearchMode = "semantic" | "tag";
 /** 검색 결과를 노트에 넣는 방식 — 드래그·카드 버튼·팝업 버튼 공통. */
 export type InsertMode = "link" | "callout";
 
-export const CHAT_MODELS = [
-	"gpt-5-mini",
-	"gpt-4o-mini",
-	"gpt-4.1-mini",
-] as const;
+// 종료된 모델(gpt-5-mini 2026-12-11 · gpt-4o-mini·gpt-4.1-mini 2027-01-14)을 골라 둔 설정은
+// normalizeChatModel이 기본값으로 옮긴다.
+export const CHAT_MODELS = ["gpt-6-luna", "gpt-6.1-terra"] as const;
 export type ChatModel = (typeof CHAT_MODELS)[number];
-export const DEFAULT_CHAT_MODEL: ChatModel = "gpt-5-mini";
+export const DEFAULT_CHAT_MODEL: ChatModel = "gpt-6-luna";
 
 function normalizeChatModel(v: unknown): ChatModel {
 	return CHAT_MODELS.includes(v as ChatModel)
@@ -120,7 +118,6 @@ export interface WeightedRecallSettings {
 	chatTopK: number;
 	/** true면 편집·선택 시 실시간 자동 검색. false(기본)면 우클릭 메뉴 등 수동 트리거만. */
 	autoSearch: boolean;
-	eagerRender: boolean;
 	/** 🔬 분석 — 결과 카드에 점수 구성(어휘·의미·가중치)과 "왜 이 결과?" 근거 표시. */
 	showAnalysis: boolean;
 	/** 검색 결과 카드 개수(10/20/50). 채팅 참고 자료 수(chatTopK)와는 별개. */
@@ -193,7 +190,6 @@ export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	chatModel: DEFAULT_CHAT_MODEL,
 	chatTopK: DEFAULT_CHAT_TOP_K,
 	autoSearch: false,
-	eagerRender: false,
 	showAnalysis: false,
 	resultCount: DEFAULT_RESULT_COUNT,
 	protectedTerms: [],
@@ -358,7 +354,6 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 		chatModel: normalizeChatModel(d.chatModel),
 		chatTopK: clampChatTopK(d.chatTopK),
 		autoSearch: d.autoSearch === true,
-		eagerRender: typeof d.eagerRender === "boolean" ? d.eagerRender : false,
 		showAnalysis: false,
 		resultCount: DEFAULT_RESULT_COUNT,
 		protectedTerms: [],
@@ -406,7 +401,6 @@ export function migrateLegacySettings(
 		chatModel: DEFAULT_CHAT_MODEL,
 		chatTopK: DEFAULT_CHAT_TOP_K,
 		autoSearch: false,
-		eagerRender: false,
 		showAnalysis: false,
 		resultCount: DEFAULT_RESULT_COUNT,
 		protectedTerms: [],
@@ -560,10 +554,6 @@ export function normalizeSettings(
 		chatModel: normalizeChatModel(settings.chatModel),
 		chatTopK: clampChatTopK(settings.chatTopK),
 		autoSearch: settings.autoSearch === true,
-		eagerRender:
-			typeof settings.eagerRender === "boolean"
-				? settings.eagerRender
-				: false,
 		showAnalysis: settings.showAnalysis === true,
 		resultCount: normalizeResultCount(settings.resultCount),
 		protectedTerms: filterStrings(settings.protectedTerms),

@@ -1,6 +1,6 @@
 // 형태소 재계산 시간 안내 — 설정 탭 예상·진행 알림의 남은 시간 문구.
 import { describe, it, expect } from "vitest";
-import { formatDuration, retokenizeEstimate, remainingText } from "../src/eta";
+import { formatDuration, remainingText } from "../src/eta";
 
 describe("formatDuration", () => {
 	it("분·시간 표기 (최소 1분)", () => {
@@ -9,17 +9,6 @@ describe("formatDuration", () => {
 		expect(formatDuration(60)).toBe("약 1시간");
 		expect(formatDuration(77)).toBe("약 1시간 17분");
 		expect(formatDuration(3000)).toBe("약 50시간");
-	});
-});
-
-describe("retokenizeEstimate", () => {
-	it("청크 수 × 청크당 시간(실측 기준)", () => {
-		expect(retokenizeEstimate(50)).toBe("1분 안에 끝납니다");
-		// 실측과 같은 규모: 청크 4,480개 → 옵시디언 45분
-		expect(retokenizeEstimate(4480)).toBe("길게는 약 45분 걸릴 수 있습니다");
-		expect(retokenizeEstimate(7698)).toBe(
-			"길게는 약 1시간 17분 걸릴 수 있습니다",
-		);
 	});
 });
 

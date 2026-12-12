@@ -1,7 +1,7 @@
 import { MissingApiKeyError } from "./openai";
 
 const CHAT_URL = "https://api.openai.com/v1/chat/completions";
-const CHAT_MODEL = "gpt-4o-mini";
+const CHAT_MODEL = "gpt-6-luna";
 const BATCH = 25;
 const TIMEOUT_MS = 60000;
 const MAX_RETRIES = 3;
@@ -52,7 +52,8 @@ async function requestBatch(
 			},
 			body: JSON.stringify({
 				model: CHAT_MODEL,
-				temperature: 0.3,
+				// temperature는 보내지 않는다 — gpt-6 계열은 기본값만 받는다(0.3은 HTTP 400).
+				reasoning_effort: "low",
 				response_format: { type: "json_object" },
 				messages: [
 					{ role: "system", content: systemPrompt(domain) },

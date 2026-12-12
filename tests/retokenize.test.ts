@@ -19,14 +19,20 @@ vi.mock("../src/morpheme", () => ({
 import {
 	retokenizeAllChunks,
 	readRetokenizeProgress,
+	readIndexedProtectedTerms,
 	RETOKENIZE_BATCH,
 } from "../src/indexer/indexer";
 import {
 	getMeta,
 	setMeta,
 	PROTECTED_FP_KEY,
+	PROTECTED_TERMS_KEY,
 	RETOKENIZE_PROGRESS_KEY,
 } from "../src/db/meta";
+import {
+	protectedFingerprint,
+	topUpProtected,
+} from "../src/morpheme/protected";
 import { makeMiniDb, type MiniDb } from "./helpers/mini-db";
 
 /** 청크 n개(본문 "w{i}", 옛 토큰 "old")를 가진 미니 DB와 청크 id 목록. */
@@ -66,7 +72,7 @@ describe("retokenizeAllChunks — 배치 COMMIT과 이어서 하기", () => {
 					batches++;
 				},
 			);
-			expect(r).toEqual({ chunks: n, terms: n, resumedFrom: 0 });
+			expect(r).toEqual({ chunks: n, terms: n, resumedFrom: 0, reanalyzed: n });
 			expect(batches).toBe(3);
 			expect(tok.calls).toBe(n);
 			expect(countTerms(m, "term = 'old'")).toBe(0);
@@ -171,6 +177,127 @@ describe("retokenizeAllChunks — 배치 COMMIT과 이어서 하기", () => {
 		try {
 			setMeta(m.db, RETOKENIZE_PROGRESS_KEY, "not json");
 			expect(readRetokenizeProgress(m.db, "fpA")).toBeNull();
+		} finally {
+			m.close();
+		}
+	});
+});
+
+// ── 빠른 길: terms를 주면 분석기를 다시 돌리지 않고 모자란 보호 단어만 더한다 ──
+describe("retokenizeAllChunks — 보호 단어만 맞추기(분석기 없이)", () => {
+	/** 대역 분석기가 낼 토큰(공백 분리 + new:) — '분석기 결과'를 색인에 미리 넣어 둔다. */
+	const base = (text: string) =>
+		text
+			.split(/\s+/)
+			.filter(Boolean)
+			.map((w) => `new:${w}`);
+	const TEXTS = ["거룩해지는 삶", "회개 와 거룩 거룩", "은혜 만", "회개하라"];
+
+	async function seedTexts(
+		topUp: readonly string[],
+	): Promise<{ m: MiniDb; ids: number[] }> {
+		const m = await makeMiniDb();
+		m.addNote("a.md");
+		const ids = TEXTS.map((text) =>
+			m.addChunk("a.md", {
+				text,
+				terms: topUpProtected(base(text), text, topUp),
+			}),
+		);
+		return { m, ids };
+	}
+
+	function termsOf(m: MiniDb, id: number): string[] {
+		const rows =
+			m.db.exec("SELECT term FROM chunk_terms WHERE chunk_id = ?", [id])[0]
+				?.values ?? [];
+		return rows.map((r) => String(r[0])).sort();
+	}
+
+	/** 전체 재계산이 냈을 결과 — 분석기 토큰 + 보호 단어 보충. */
+	const expected = (text: string, terms: readonly string[]) =>
+		topUpProtected(base(text), text, terms).sort();
+
+	it("단어를 더하면 분석기 없이 모자란 만큼만 더한다 — 결과는 전체 재계산과 같다", async () => {
+		const { m, ids } = await seedTexts([]);
+		try {
+			const terms = ["거룩", "회개"];
+			const fp = protectedFingerprint(terms);
+			const r = await retokenizeAllChunks(m.db, fp, undefined, undefined, terms);
+
+			expect(tok.calls).toBe(0);
+			expect(r.reanalyzed).toBe(0);
+			ids.forEach((id, i) =>
+				expect(termsOf(m, id)).toEqual(expected(TEXTS[i], terms)),
+			);
+			expect(getMeta(m.db, PROTECTED_FP_KEY)).toBe(fp);
+			expect(readIndexedProtectedTerms(m.db)).toEqual(terms);
+		} finally {
+			m.close();
+		}
+	});
+
+	it("이미 반영된 단어는 다시 더하지 않는다(두 번 눌러도 같다)", async () => {
+		const { m } = await seedTexts(["거룩"]);
+		try {
+			const terms = ["거룩", "회개"];
+			const fp = protectedFingerprint(terms);
+			await retokenizeAllChunks(m.db, fp, undefined, undefined, terms);
+			const once = countTerms(m);
+			setMeta(m.db, PROTECTED_FP_KEY, "다른 지문"); // 다시 돌게 만든다
+			await retokenizeAllChunks(m.db, fp, undefined, undefined, terms);
+			expect(countTerms(m)).toBe(once);
+		} finally {
+			m.close();
+		}
+	});
+
+	it("뺀 단어가 든 청크만 분석기로 다시 계산한다 — 결과는 전체 재계산과 같다", async () => {
+		const old = ["거룩", "회개"];
+		const { m, ids } = await seedTexts(old);
+		try {
+			setMeta(m.db, PROTECTED_FP_KEY, protectedFingerprint(old));
+			setMeta(m.db, PROTECTED_TERMS_KEY, JSON.stringify(old));
+			const terms = ["거룩", "은혜"];
+			const r = await retokenizeAllChunks(
+				m.db,
+				protectedFingerprint(terms),
+				undefined,
+				undefined,
+				terms,
+			);
+
+			// '회개'가 든 청크는 둘("회개 와 거룩 거룩", "회개하라")
+			expect(tok.calls).toBe(2);
+			expect(r.reanalyzed).toBe(2);
+			// 대역 분석기는 보호 단어를 보충하지 않는다 — 다시 계산한 청크는 분석기 결과 그대로,
+			// 나머지는 보충까지 된 결과와 같아야 한다
+			expect(termsOf(m, ids[0])).toEqual(expected(TEXTS[0], terms));
+			expect(termsOf(m, ids[1])).toEqual(base(TEXTS[1]).sort());
+			expect(termsOf(m, ids[2])).toEqual(expected(TEXTS[2], terms));
+			expect(termsOf(m, ids[3])).toEqual(base(TEXTS[3]).sort());
+			expect(readIndexedProtectedTerms(m.db)).toEqual(terms);
+		} finally {
+			m.close();
+		}
+	});
+
+	it("기록된 목록이 지문과 맞지 않으면(옛 색인) 뺀 단어를 모른다 — 더하기만 한다", async () => {
+		const { m } = await seedTexts(["회개"]);
+		try {
+			setMeta(m.db, PROTECTED_FP_KEY, "옛 버전이 남긴 지문");
+			setMeta(m.db, PROTECTED_TERMS_KEY, JSON.stringify(["회개"]));
+			expect(readIndexedProtectedTerms(m.db)).toBeNull();
+			const terms = ["거룩"];
+			const r = await retokenizeAllChunks(
+				m.db,
+				protectedFingerprint(terms),
+				undefined,
+				undefined,
+				terms,
+			);
+			expect(tok.calls).toBe(0);
+			expect(r.reanalyzed).toBe(0);
 		} finally {
 			m.close();
 		}

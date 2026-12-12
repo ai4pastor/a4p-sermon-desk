@@ -27,7 +27,6 @@ export interface HitListProps {
 	pinnedChunkIds: Set<number>;
 	queryTerms: string[];
 	activeTab: GroupId;
-	eagerRender: boolean;
 	/** 🔬 분석 — 카드에 점수 막대·"왜 이 결과?" 표시. */
 	showAnalysis: boolean;
 	/** 현재 결과 1위 finalScore(상대 막대 기준). 핀 카드는 초과 가능 → clamp. */
@@ -85,7 +84,6 @@ function HitList(props: HitListProps) {
 			component={props.component}
 			expanded={props.expandedChunkIds.has(h.chunkId)}
 			isPinned={isPinned}
-			eagerRender={props.eagerRender}
 			insertMode={props.insertMode}
 			showAnalysis={props.showAnalysis}
 			topScore={props.topScore}
@@ -223,7 +221,6 @@ function HitCard(props: {
 	component: Component;
 	expanded: boolean;
 	isPinned: boolean;
-	eagerRender: boolean;
 	insertMode: InsertMode;
 	showAnalysis: boolean;
 	topScore: number;
@@ -243,7 +240,6 @@ function HitCard(props: {
 		component,
 		expanded,
 		isPinned,
-		eagerRender,
 		insertMode,
 		showAnalysis,
 		topScore,
@@ -347,7 +343,7 @@ function HitCard(props: {
 						) : null}
 					</div>
 				) : null}
-				{eagerRender || expanded ? (
+				{expanded ? (
 					<MarkdownPanel
 						text={stripTagPrefix(hit.fullText)}
 						sourcePath={hit.notePath}

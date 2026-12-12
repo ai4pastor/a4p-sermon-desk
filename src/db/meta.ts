@@ -9,6 +9,8 @@ export const DOCTRINE_FP_KEY = "index_doctrine_fingerprint";
 export const PROTECTED_FP_KEY = "index_protected_fingerprint";
 /** 형태소 재계산 진행 위치 {fp, lastId} — 중간에 멈추면 같은 보호 단어로 다시 누를 때 이어서 한다. */
 export const RETOKENIZE_PROGRESS_KEY = "retokenize_progress";
+/** 색인에 반영된 보호 단어 목록(JSON 배열) — 지문만으로는 무엇이 빠졌는지 알 수 없어 함께 둔다. */
+export const PROTECTED_TERMS_KEY = "index_protected_terms";
 
 export function getMeta(db: Database, key: string): string | null {
 	const r = db.exec("SELECT value FROM meta WHERE key = ?", [key]);

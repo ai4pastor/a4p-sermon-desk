@@ -14,8 +14,10 @@ import {
 	ALGO_VERSION_KEY,
 	DOCTRINE_FP_KEY,
 	PROTECTED_FP_KEY,
+	PROTECTED_TERMS_KEY,
 	RETOKENIZE_PROGRESS_KEY,
 } from "../db/meta";
+import { countOccurrences, protectedFingerprint } from "../morpheme/protected";
 import { parseFile } from "./parser";
 import { chunkBody } from "./chunker";
 import { tokenize } from "../morpheme";
@@ -68,6 +70,8 @@ export interface IndexOptions {
 	force?: boolean;
 	/** 현재 보호 단어 지문 — 전체 재색인이면 모든 청크가 새 규칙으로 토큰화되므로 기록. */
 	protectedFp?: string;
+	/** 현재 보호 단어 목록 — 지문과 함께 기록해 두면 나중에 뺀 단어를 알아낼 수 있다. */
+	protectedTerms?: readonly string[];
 }
 
 export async function runIndex(
@@ -286,7 +290,7 @@ export async function runIndex(
 		setMeta(db, ALGO_VERSION_KEY, String(INDEX_ALGO_VERSION));
 		setMeta(db, DOCTRINE_FP_KEY, lexiconFp);
 		if (full && options.protectedFp !== undefined) {
-			setMeta(db, PROTECTED_FP_KEY, options.protectedFp);
+			recordProtected(db, options.protectedFp, options.protectedTerms);
 			// 전체 재색인이 모든 청크를 현재 보호 단어로 다시 토큰화했다 — 멈춘 재계산 기록은 무의미
 			deleteMeta(db, RETOKENIZE_PROGRESS_KEY);
 		}
@@ -370,14 +374,51 @@ export function readRetokenizeProgress(
 	return { lastId: p.lastId, done };
 }
 
+/** 색인이 어떤 보호 단어로 만들어졌는지 기록 — 지문과 목록을 함께. */
+function recordProtected(
+	db: Database,
+	protectedFp: string,
+	terms?: readonly string[],
+): void {
+	setMeta(db, PROTECTED_FP_KEY, protectedFp);
+	if (terms) setMeta(db, PROTECTED_TERMS_KEY, JSON.stringify(terms));
+	else deleteMeta(db, PROTECTED_TERMS_KEY);
+}
+
 /**
- * 형태소 색인(chunk_terms)만 다시 계산 — 보호 단어 변경 반영용.
- * chunks·embeddings는 그대로 두므로 API 비용 0. bm25 통계 캐시는
- * chunk_terms COUNT 지문 변화로 자동 무효화된다.
+ * 색인에 반영돼 있는 보호 단어 목록. 기록이 없거나 지문과 맞지 않으면(목록을 남기지 않던
+ * 옛 버전이 지문만 바꾼 경우) null — 그때는 무엇이 빠졌는지 알 수 없다.
+ */
+export function readIndexedProtectedTerms(db: Database): string[] | null {
+	const raw = getMeta(db, PROTECTED_TERMS_KEY);
+	if (!raw) return null;
+	let list: unknown;
+	try {
+		list = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!Array.isArray(list) || !list.every((t) => typeof t === "string")) {
+		return null;
+	}
+	return protectedFingerprint(list) === getMeta(db, PROTECTED_FP_KEY)
+		? list
+		: null;
+}
+
+/**
+ * 보호 단어 변경을 형태소 색인(chunk_terms)에 반영한다. chunks·embeddings는 그대로 두므로
+ * API 비용 0. bm25 통계 캐시는 chunk_terms COUNT 지문 변화로 자동 무효화된다.
  *
- * 청크가 많으면 오래 걸린다(실측: 청크 4,480개를 옵시디언에서 45분). 그래서 배치마다
- * COMMIT하고 진행 위치를 meta에 남긴다 — 중간에 멈춰도 같은 보호 단어로 다시 부르면
- * 이어서 한다. onBatchCommitted는 트랜잭션 밖에서 불리므로 호출자가 여기서 디스크에
+ * 보호 단어는 분석기 결과에 "본문 등장 횟수에 모자란 만큼" 덧붙이는 것(topUpProtected)이라,
+ * terms를 주면 분석기를 다시 돌리지 않고 모자란 만큼만 더한다 — 청크마다 문자열 찾기뿐이라
+ * 몇 초면 끝난다. 분석기가 필요한 것은 뺀 단어가 들어 있는 청크뿐이다(덧붙였던 토큰과 분석기가
+ * 낸 토큰을 구별할 수 없어서). 뺀 단어는 색인에 기록된 목록으로 알아내고, 기록이 없으면
+ * (옛 색인) 더하기만 한다 — 그때 남는 것은 본문에 실제로 있는 단어의 토큰뿐이다.
+ * terms를 주지 않으면 모든 청크를 분석기로 다시 계산한다(실측: 청크 4,480개를 옵시디언에서 45분).
+ *
+ * 배치마다 COMMIT하고 진행 위치를 meta에 남긴다 — 중간에 멈춰도 같은 보호 단어로 다시
+ * 부르면 이어서 한다. onBatchCommitted는 트랜잭션 밖에서 불리므로 호출자가 여기서 디스크에
  * 저장할 수 있다. sql.js export()는 준비된 문장을 모두 해제하므로 문장은 배치마다 만든다.
  */
 export async function retokenizeAllChunks(
@@ -385,7 +426,20 @@ export async function retokenizeAllChunks(
 	protectedFp: string,
 	onProgress?: (done: number, total: number) => void,
 	onBatchCommitted?: () => Promise<void>,
-): Promise<{ chunks: number; terms: number; resumedFrom: number }> {
+	terms?: readonly string[],
+): Promise<{
+	chunks: number;
+	terms: number;
+	resumedFrom: number;
+	/** 분석기로 다시 계산한 청크 수. */
+	reanalyzed: number;
+}> {
+	const keep = terms ? new Set(terms) : null;
+	const removed = keep
+		? (readIndexedProtectedTerms(db) ?? []).filter((t) => !keep.has(t))
+		: [];
+	let reanalyzed = 0;
+	let lastYield = Date.now();
 	const resume = readRetokenizeProgress(db, protectedFp);
 	const total = Number(
 		db.exec("SELECT COUNT(*) FROM chunks")[0]?.values[0]?.[0] ?? 0,
@@ -393,7 +447,7 @@ export async function retokenizeAllChunks(
 	const resumedFrom = resume?.done ?? 0;
 	let lastId = resume?.lastId ?? 0;
 	let done = resumedFrom;
-	let terms = 0;
+	let addedTerms = 0;
 	onProgress?.(done, total);
 	for (;;) {
 		const rows =
@@ -407,22 +461,45 @@ export async function retokenizeAllChunks(
 		const ins = db.prepare(
 			"INSERT INTO chunk_terms(chunk_id, term) VALUES (?, ?)",
 		);
+		const have = db.prepare(
+			"SELECT COUNT(*) FROM chunk_terms WHERE chunk_id = ? AND term = ?",
+		);
 		try {
 			for (let i = 0; i < rows.length; i++) {
 				const [idRaw, headingRaw, textRaw] = rows[i];
 				const id = Number(idRaw);
 				const heading = headingRaw === null ? null : String(headingRaw);
 				const text = String(textRaw ?? "");
-				del.run([id]);
 				// runIndex와 동일한 입력(heading + 본문)으로 토큰화해야 색인이 일치한다.
-				const toks = await tokenize(heading ? `${heading}\n${text}` : text);
-				for (const t of toks) ins.run([id, t]);
-				terms += toks.length;
+				const input = heading ? `${heading}\n${text}` : text;
+				// tokenize와 같은 기준(NFC)으로 등장 횟수를 센다
+				const nfc = input.normalize("NFC");
+				if (!terms || removed.some((t) => countOccurrences(nfc, t) > 0)) {
+					del.run([id]);
+					const toks = await tokenize(input);
+					for (const t of toks) ins.run([id, t]);
+					addedTerms += toks.length;
+					reanalyzed++;
+				} else {
+					for (const term of terms) {
+						const occ = countOccurrences(nfc, term);
+						if (occ === 0) continue;
+						have.bind([id, term]);
+						have.step();
+						const missing = occ - Number(have.get()[0]);
+						have.reset();
+						for (let k = 0; k < missing; k++) ins.run([id, term]);
+						if (missing > 0) addedTerms += missing;
+					}
+				}
 				lastId = id;
 				done++;
-				if (i % 50 === 49) {
+				// 개수가 아니라 시간으로 양보한다 — 더하기만 하는 청크는 순식간이라 50개마다
+				// 타이머를 기다리면(창이 뒤에 있으면 더 느리다) 기다리는 시간이 일보다 길어진다.
+				if (Date.now() - lastYield > 100) {
 					onProgress?.(done, total);
 					await new Promise((r) => setTimeout(r, 0));
+					lastYield = Date.now();
 				}
 			}
 			setMeta(
@@ -437,11 +514,12 @@ export async function retokenizeAllChunks(
 		} finally {
 			del.free();
 			ins.free();
+			have.free();
 		}
 		onProgress?.(done, total);
 		await onBatchCommitted?.();
 	}
-	setMeta(db, PROTECTED_FP_KEY, protectedFp);
+	recordProtected(db, protectedFp, terms);
 	deleteMeta(db, RETOKENIZE_PROGRESS_KEY);
-	return { chunks: total, terms, resumedFrom };
+	return { chunks: total, terms: addedTerms, resumedFrom, reanalyzed };
 }

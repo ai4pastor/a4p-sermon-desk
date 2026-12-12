@@ -233,8 +233,15 @@ describe("normalizeSettings", () => {
 			settingsWith({ chatModel: "gpt-99" as never }),
 		);
 		expect(out.chatModel).toBe(DEFAULT_CHAT_MODEL);
-		const ok = normalizeSettings(settingsWith({ chatModel: "gpt-4o-mini" }));
-		expect(ok.chatModel).toBe("gpt-4o-mini");
+		const ok = normalizeSettings(settingsWith({ chatModel: "gpt-6.1-terra" }));
+		expect(ok.chatModel).toBe("gpt-6.1-terra");
+		// 종료된 모델을 골라 둔 설정은 기본 모델로 옮겨진다
+		for (const gone of ["gpt-5-mini", "gpt-4o-mini", "gpt-4.1-mini"]) {
+			const moved = normalizeSettings(
+				settingsWith({ chatModel: gone as never }),
+			);
+			expect(moved.chatModel).toBe("gpt-6-luna");
+		}
 	});
 
 	it("insertMode — 기본 link, 무효/누락 값은 link로, callout은 유지", () => {

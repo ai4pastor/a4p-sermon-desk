@@ -1124,7 +1124,6 @@ export class RecallView extends ItemView {
 				pinnedChunkIds,
 				queryTerms: state.queryTerms,
 				activeTab: this.activeTab,
-				eagerRender: this.host.settings.eagerRender,
 				insertMode: this.host.settings.insertMode,
 				showAnalysis: this.host.settings.showAnalysis,
 				topScore,

@@ -204,11 +204,11 @@ describe("index.db 지연 로드", () => {
 		await plugin.onload();
 		h.notices.length = 0;
 
-		await plugin.runReapply(); // 레이아웃 준비 전 — 첫 사용이 불러오기를 시작한다
+		await plugin.runCompact(); // 레이아웃 준비 전 — 첫 사용이 불러오기를 시작한다
 
 		expect(plugin.dbStatus).toBe("ready");
 		expect(h.notices.some((n) => n.includes("로드되지 않았습니다"))).toBe(false);
-		expect(h.notices.some((n) => n.includes("폴더 설정 재적용"))).toBe(true);
+		expect(h.notices.some((n) => n.includes("색인 압축 완료"))).toBe(true);
 		await plugin.onunload();
 	});
 
