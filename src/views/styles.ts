@@ -452,6 +452,7 @@ export const WR_STYLES = `
 }
 .wr-rank-pin {
 	background: var(--color-red, #e05c5c);
+	border-color: var(--color-red, #e05c5c);
 	color: var(--text-on-accent);
 	font-size: 11px;
 }
@@ -491,22 +492,32 @@ export const WR_STYLES = `
 	background: var(--background-secondary);
 	border-color: var(--interactive-accent);
 }
+/* 번호 + 제목 한 줄 — 번호는 테두리 있는 꼬리표로 제목과 분명히 가른다 */
+.wr-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
 .wr-rank {
 	flex: 0 0 auto;
-	width: 22px;
-	height: 22px;
-	border-radius: 50%;
+	min-width: 22px;
+	height: 20px;
+	padding: 0 5px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 6px;
 	background: var(--background-modifier-border);
-	color: var(--text-muted);
+	color: var(--text-normal);
 	font-size: 11px;
-	font-weight: 600;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	margin-top: 1px;
 }
 .wr-card-expanded .wr-rank {
 	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
 	color: var(--text-on-accent);
 }
 .wr-body {
@@ -517,6 +528,8 @@ export const WR_STYLES = `
 	gap: 4px;
 }
 .wr-title {
+	flex: 1 1 auto;
+	min-width: 0;
 	font-weight: 600;
 	color: var(--text-normal);
 	font-size: var(--font-ui-small);
@@ -647,6 +660,718 @@ export const WR_STYLES = `
 	text-decoration: none;
 }
 .wr-md a.internal-link:hover {
+	text-decoration: underline;
+}
+/* ── 이어진 노트(펼친 카드): 링크한 노트 · 같은 구절 · 같은 주제 ── */
+.wr-related {
+	display: grid;
+	gap: 4px;
+	padding: 6px 0 2px;
+	font-size: 11px;
+	border-top: 1px solid var(--background-modifier-border);
+	cursor: default;
+}
+.wr-related-head {
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.2px;
+	color: var(--text-muted);
+}
+/* 관계 종류마다 상자 하나 — 머리 띠(아이콘·이름·개수) + 노트 줄. 색은 종류별 한 가지(테마 변수) */
+.wr-related-group,
+.wr-map-section {
+	--wr-rel-color: var(--interactive-accent);
+	--wr-rel-rgb: var(--interactive-accent-rgb, 120, 120, 200);
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 8px;
+	background: var(--background-primary);
+	overflow: hidden;
+}
+.wr-related-group-source,
+.wr-map-section-source {
+	--wr-rel-color: var(--color-green);
+	--wr-rel-rgb: var(--color-green-rgb);
+}
+.wr-related-group-verse,
+.wr-map-section-verse {
+	--wr-rel-color: var(--color-orange);
+	--wr-rel-rgb: var(--color-orange-rgb);
+}
+.wr-related-group-topic,
+.wr-map-section-topic {
+	--wr-rel-color: var(--color-purple);
+	--wr-rel-rgb: var(--color-purple-rgb);
+}
+.wr-related-kind,
+.wr-map-kind {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	border-left: 3px solid var(--wr-rel-color);
+	background: rgba(var(--wr-rel-rgb), 0.1);
+	color: var(--text-normal);
+	font-size: 11px;
+	font-weight: 700;
+	white-space: nowrap;
+}
+.wr-related-icon,
+.wr-map-kind-icon {
+	display: inline-flex;
+	color: var(--wr-rel-color);
+}
+.wr-related-icon svg,
+.wr-map-kind-icon svg {
+	width: 13px;
+	height: 13px;
+}
+.wr-related-count,
+.wr-map-count {
+	margin-left: auto;
+	padding: 0 7px;
+	border-radius: 999px;
+	background: rgba(var(--wr-rel-rgb), 0.18);
+	color: var(--wr-rel-color);
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 1.7;
+}
+.wr-related-items {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 1px;
+	padding: 3px;
+}
+/* 근거 칩 — 성경 구절은 각진 채움, 키워드는 둥근 외곽선(모양으로도 구분) */
+.wr-rel-chip {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 6px;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.7;
+	white-space: nowrap;
+}
+.wr-rel-chip-verse {
+	border: 1px solid rgba(var(--color-orange-rgb), 0.45);
+	border-radius: 4px;
+	background: rgba(var(--color-orange-rgb), 0.16);
+	color: var(--color-orange);
+	font-variant-numeric: tabular-nums;
+}
+.wr-rel-chip-topic {
+	border: 1px solid var(--color-purple);
+	border-radius: 999px;
+	background: transparent;
+	color: var(--color-purple);
+}
+.wr-rel-chip-more {
+	font-size: 10px;
+	color: var(--text-faint);
+	white-space: nowrap;
+}
+.wr-root .wr-related-item {
+	display: flex;
+	align-items: baseline;
+	justify-content: flex-start;
+	gap: 6px;
+	width: 100%;
+	min-width: 0;
+	height: auto;
+	padding: 2px 4px;
+	border: 0;
+	border-radius: 4px;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	text-align: left;
+	cursor: pointer;
+}
+.wr-root .wr-related-item:hover {
+	background: var(--background-modifier-hover);
+}
+.wr-related-title {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wr-related-shared {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: 0 0 auto;
+	margin-left: auto;
+}
+.wr-related-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.wr-root .wr-related-map {
+	height: auto;
+	padding: 1px 8px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 999px;
+	box-shadow: none;
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: 11px;
+	font-weight: 500;
+	cursor: pointer;
+}
+.wr-root .wr-related-map:hover {
+	color: var(--text-accent);
+	border-color: var(--interactive-accent);
+}
+/* ── 이어진 노트 지도(모달): 두 칸 드릴다운 — 왼쪽 맥락 · 오른쪽 이어진 노트 ── */
+.modal.wr-map {
+	width: min(1100px, 94vw);
+	max-width: min(1100px, 94vw);
+}
+.wr-map-title-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding-right: 28px;
+}
+.wr-map-font {
+	display: inline-flex;
+	align-items: center;
+	gap: 0;
+	flex: 0 0 auto;
+}
+.wr-map-font-label {
+	margin-right: 6px;
+	font-size: 11px;
+	font-weight: 700;
+	color: var(--text-muted);
+}
+.wr-map .wr-map-font-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: auto;
+	padding: 2px 9px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 0;
+	box-shadow: none;
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	line-height: 18px;
+	cursor: pointer;
+}
+.wr-map .wr-map-font-btn + .wr-map-font-btn {
+	border-left: 0;
+}
+.wr-map .wr-map-font-btn:first-of-type {
+	border-radius: 8px 0 0 8px;
+}
+.wr-map .wr-map-font-btn:last-of-type {
+	border-radius: 0 8px 8px 0;
+}
+.wr-map .wr-map-font-btn svg {
+	width: 12px;
+	height: 12px;
+}
+.wr-map .wr-map-font-btn:hover:not(:disabled) {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.wr-map .wr-map-font-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+.wr-map .wr-map-font-value {
+	min-width: 50px;
+	font-variant-numeric: tabular-nums;
+}
+/* 지도 글자 배율 — 칸(스크롤 틀)은 그대로 두고 안의 내용만 키운다.
+   flex: 0 0 auto — 칸은 세로 flex라, 줄어들게 두면 상자(overflow: hidden)가 칸 높이에 맞춰 눌려
+   펼친 노트가 잘리고 칸이 스크롤되지 않는다. 내용 높이를 그대로 두어 칸이 스크롤하게 한다 */
+.wr-map-pane > * {
+	flex: 0 0 auto;
+	zoom: var(--wr-map-zoom, 1);
+}
+.wr-map-crumbs {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 0 0 8px;
+}
+.wr-map .wr-map-back,
+.wr-map .wr-map-crumb {
+	height: auto;
+	padding: 2px 9px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	box-shadow: none;
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+.wr-map .wr-map-back {
+	background: transparent;
+	border-color: var(--background-modifier-border-hover);
+	color: var(--text-muted);
+}
+.wr-map .wr-map-back:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.wr-map .wr-map-crumb {
+	max-width: 240px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wr-map .wr-map-crumb.is-current {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	cursor: default;
+}
+.wr-map-crumb-sep {
+	color: var(--text-faint);
+}
+.wr-map-panes {
+	display: flex;
+	gap: 12px;
+	height: 66vh;
+	overflow: hidden;
+}
+.wr-map-pane {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	padding-bottom: 12px;
+}
+.wr-map-pane.is-left {
+	flex: 0 0 40%;
+	/* 기준 노트의 넙(글자 배율만큼 커진다)이 잘리지 않게 자리를 남긴다 */
+	padding-right: 18px;
+}
+.wr-map-pane.is-right {
+	flex: 1 1 auto;
+	border-left: 1px solid var(--background-modifier-border);
+	padding-left: 12px;
+	padding-right: 6px;
+}
+@keyframes wr-map-pane-in {
+	from { opacity: 0; transform: translateX(-14px); }
+	to { opacity: 1; transform: none; }
+}
+.wr-map-pane.is-entering {
+	animation: wr-map-pane-in 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+	.wr-map-pane.is-entering { animation-duration: 0.01ms; }
+}
+.wr-map-caption {
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.2px;
+	color: var(--text-muted);
+	padding: 2px 2px 4px;
+}
+/* 기준 노트 띠 — 오른쪽 칸 머리: 이 목록이 무엇에서 뻗었는지. 왼쪽으로 밀리면 한 줄로 줄인다 */
+.wr-map-strip {
+	display: grid;
+	gap: 2px;
+	padding: 8px 10px;
+	margin-bottom: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-left: 3px solid var(--interactive-accent);
+	border-radius: 6px;
+	background: var(--background-secondary);
+}
+.wr-map-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11px;
+	font-weight: 700;
+	color: var(--text-accent);
+}
+.wr-map-badge svg {
+	width: 12px;
+	height: 12px;
+}
+.wr-map-origin-title {
+	font-weight: 700;
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+	word-break: keep-all;
+}
+.wr-map-sentence {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.wr-map-pane.is-left .wr-map-strip {
+	padding: 4px 8px;
+	border-left-width: 1px;
+	background: transparent;
+}
+.wr-map-pane.is-left .wr-map-badge,
+.wr-map-pane.is-left .wr-map-sentence {
+	display: none;
+}
+.wr-map-pane.is-left .wr-map-origin-title {
+	font-weight: 500;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.wr-map-empty {
+	padding: 16px 8px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+.wr-map-section {
+	margin-top: 8px;
+	overflow: visible;
+}
+/* 그룹 머리는 스크롤해도 칸 위에 붙는다 — 지금 어느 묶음을 보는지 놓치지 않게.
+   붙었을 때 아래 글이 비치지 않도록 바탕을 깔고 그 위에 종류 색을 얹는다 */
+.wr-map-section .wr-map-kind {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	padding: 6px 10px;
+	border-radius: 7px 7px 0 0;
+	background:
+		linear-gradient(rgba(var(--wr-rel-rgb), 0.13), rgba(var(--wr-rel-rgb), 0.13)),
+		var(--background-primary);
+	font-size: var(--font-ui-smaller);
+}
+.wr-map-section .wr-map-count {
+	font-size: 11px;
+}
+.wr-map-section .wr-map-list {
+	padding: 6px;
+}
+.wr-map-list {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 4px;
+}
+.wr-map-node {
+	position: relative;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary);
+}
+.wr-map-node.is-peek,
+.wr-map-node.is-full {
+	border-color: var(--interactive-accent);
+	background: var(--background-secondary);
+}
+/* 왼쪽 칸의 기준 노트 — 오른쪽 목록이 여기서 뻗어 나왔다 */
+.wr-map-node.is-origin {
+	border-left: 3px solid var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
+}
+.wr-map-pane.is-left .wr-map-node.is-origin::after {
+	content: "";
+	position: absolute;
+	right: -11px;
+	top: 16px;
+	border: 7px solid transparent;
+	border-left-color: var(--interactive-accent);
+}
+.wr-map-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	cursor: pointer;
+}
+.wr-map-row:hover {
+	background: var(--background-modifier-hover);
+}
+.wr-map-chev {
+	display: inline-flex;
+	flex: 0 0 auto;
+	color: var(--text-faint);
+}
+.wr-map-chev svg {
+	width: 14px;
+	height: 14px;
+}
+.wr-map-main {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.wr-map-title {
+	font-size: var(--font-ui-small);
+	font-weight: 600;
+	color: var(--text-normal);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wr-map-node.is-peek .wr-map-title,
+.wr-map-node.is-full .wr-map-title {
+	white-space: normal;
+	word-break: keep-all;
+}
+/* 꼬리표 줄 — 폴더 · 날짜·구분 · 본문 · 근거 칩 */
+.wr-map-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	margin-top: 3px;
+	font-size: 11px;
+	color: var(--text-faint);
+}
+.wr-map-meta:empty {
+	display: none;
+}
+.wr-map-folder {
+	padding: 0 6px;
+	border-radius: 4px;
+	background: var(--background-modifier-border);
+	color: var(--text-muted);
+	line-height: 1.7;
+	white-space: nowrap;
+}
+.wr-map-when {
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.wr-map-passage {
+	padding: 0 6px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 4px;
+	color: var(--text-muted);
+	line-height: 1.6;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.wr-map-meta .wr-rel-chip {
+	padding: 0 7px;
+	font-size: 11px;
+}
+.wr-map .wr-map-drill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: 0 0 auto;
+	height: auto;
+	padding: 4px 6px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-faint);
+	font-size: 11px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.wr-map .wr-map-drill svg {
+	width: 13px;
+	height: 13px;
+}
+/* 타고 들어가는 단추는 평소엔 작은 아이콘 — 줄에 마우스를 올리거나 기준 노트일 때만 글자를 보인다 */
+.wr-map .wr-map-drill span {
+	display: none;
+}
+.wr-map-row:hover .wr-map-drill,
+.wr-map-node.is-peek .wr-map-drill,
+.wr-map-node.is-full .wr-map-drill {
+	padding: 2px 9px;
+	border-color: var(--background-modifier-border-hover);
+	background: var(--background-primary);
+	color: var(--text-muted);
+}
+.wr-map-row:hover .wr-map-drill span,
+.wr-map-node.is-peek .wr-map-drill span,
+.wr-map-node.is-full .wr-map-drill span,
+.wr-map-node.is-origin .wr-map-drill span {
+	display: inline;
+}
+.wr-map .wr-map-drill:hover {
+	color: var(--text-accent);
+	border-color: var(--interactive-accent);
+}
+.wr-map .wr-map-node.is-origin .wr-map-drill,
+.wr-map .wr-map-node.is-origin .wr-map-row:hover .wr-map-drill {
+	padding: 2px 9px;
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+.wr-map-content {
+	padding: 0 10px 10px 28px;
+}
+/* 펼친 카드의 얇은 도구 줄 — 왼쪽 다음 단계, 오른쪽 작은 단추 */
+.wr-map-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 0 0 6px;
+}
+.wr-map-tools {
+	display: inline-flex;
+	gap: 4px;
+}
+.wr-map .wr-map-next,
+.wr-map .wr-map-tools button {
+	height: auto;
+	padding: 2px 9px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 999px;
+	box-shadow: none;
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: 11px;
+	cursor: pointer;
+}
+.wr-map .wr-map-next {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+	font-weight: 600;
+}
+.wr-map .wr-map-next:hover,
+.wr-map .wr-map-tools button:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+/* ── 한눈에 보기: 기준 노트에서 종류별 가지가 뻗는 작은 지도(왼쪽 칸 아래) ── */
+.wr-map-tree {
+	margin-top: 12px;
+	padding: 10px 10px 4px;
+	border: 1px dashed var(--background-modifier-border-hover);
+	border-radius: 8px;
+}
+.wr-map-tree-title {
+	margin-bottom: 8px;
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.2px;
+	color: var(--text-muted);
+}
+.wr-map-tree-branch {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	justify-items: start;
+	gap: 2px;
+	margin-left: 8px;
+	padding: 0 0 10px 24px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	overflow: visible;
+}
+/* 굽은 가지(종류 색) + 아래로 이어지는 줄기(마지막 가지 제외) */
+.wr-map-tree-branch::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 18px;
+	height: 13px;
+	border-left: 2px solid var(--wr-rel-color);
+	border-bottom: 2px solid var(--wr-rel-color);
+	border-bottom-left-radius: 9px;
+}
+.wr-map-tree-branch:not(:last-child)::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	border-left: 2px solid var(--background-modifier-border-hover);
+}
+.wr-map .wr-map-tree-kind {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: auto;
+	padding: 2px 8px 2px 6px;
+	border: 1px solid rgba(var(--wr-rel-rgb), 0.5);
+	border-radius: 999px;
+	box-shadow: none;
+	background: rgba(var(--wr-rel-rgb), 0.12);
+	color: var(--text-normal);
+	font-size: 11px;
+	font-weight: 700;
+	cursor: pointer;
+}
+.wr-map .wr-map-tree-kind .wr-map-count {
+	margin-left: 2px;
+}
+.wr-map .wr-map-tree-kind:hover {
+	background: rgba(var(--wr-rel-rgb), 0.24);
+}
+.wr-map .wr-map-tree-leaf {
+	display: block;
+	max-width: 100%;
+	height: auto;
+	padding: 1px 6px 1px 10px;
+	border: 0;
+	border-left: 2px solid rgba(var(--wr-rel-rgb), 0.45);
+	border-radius: 0 4px 4px 0;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	text-align: left;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.wr-map .wr-map-tree-leaf:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.wr-map-tree-rest {
+	padding-left: 12px;
+	font-size: 11px;
+	color: var(--text-faint);
+}
+.wr-map-md {
+	font-size: var(--font-ui-small);
+	line-height: 1.6;
+	color: var(--text-normal);
+}
+.wr-map-node.is-peek .wr-map-md {
+	padding: 6px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary);
+}
+.wr-map-md img {
+	max-width: 100%;
+	max-height: 200px;
+	object-fit: contain;
+}
+.wr-root .wr-related-more {
+	justify-self: start;
+	height: auto;
+	padding: 1px 6px;
+	border: 0;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 11px;
+	cursor: pointer;
+}
+.wr-root .wr-related-more:hover {
+	color: var(--text-normal);
 	text-decoration: underline;
 }
 .wr-mark {

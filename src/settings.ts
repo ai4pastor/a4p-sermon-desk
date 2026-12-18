@@ -135,6 +135,8 @@ export interface WeightedRecallSettings {
 	resultCount: ResultCount;
 	/** 검색 결과 카드 글자 크기(%, 90~150). 카드만 확대·축소 — 헤더·채팅은 그대로. */
 	resultFontScale: ResultFontScale;
+	/** 이어진 노트 지도(모달) 글자 크기(%, 90~150). 지도 창의 − / + 에서만 바꾼다. */
+	mapFontScale: ResultFontScale;
 	/** 형태소 보호 단어(직접 추가분). 어휘 사전의 키워드·동의어는 자동 포함. */
 	protectedTerms: string[];
 	relevanceThreshold: number;
@@ -206,6 +208,7 @@ export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	showAnalysis: false,
 	resultCount: DEFAULT_RESULT_COUNT,
 	resultFontScale: DEFAULT_RESULT_FONT_SCALE,
+	mapFontScale: DEFAULT_RESULT_FONT_SCALE,
 	protectedTerms: [],
 	relevanceThreshold: 10,
 	lexicons: [],
@@ -371,6 +374,7 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 		showAnalysis: false,
 		resultCount: DEFAULT_RESULT_COUNT,
 		resultFontScale: DEFAULT_RESULT_FONT_SCALE,
+		mapFontScale: DEFAULT_RESULT_FONT_SCALE,
 		protectedTerms: [],
 		relevanceThreshold: clampThreshold(d.relevanceThreshold),
 		lexicons: legacyDoctrineLexicons(d),
@@ -419,6 +423,7 @@ export function migrateLegacySettings(
 		showAnalysis: false,
 		resultCount: DEFAULT_RESULT_COUNT,
 		resultFontScale: DEFAULT_RESULT_FONT_SCALE,
+		mapFontScale: DEFAULT_RESULT_FONT_SCALE,
 		protectedTerms: [],
 		relevanceThreshold: 10,
 		lexicons: [],
@@ -573,6 +578,7 @@ export function normalizeSettings(
 		showAnalysis: settings.showAnalysis === true,
 		resultCount: normalizeResultCount(settings.resultCount),
 		resultFontScale: normalizeResultFontScale(settings.resultFontScale),
+		mapFontScale: normalizeResultFontScale(settings.mapFontScale),
 		protectedTerms: filterStrings(settings.protectedTerms),
 		relevanceThreshold: clampThreshold(settings.relevanceThreshold),
 		lexicons,

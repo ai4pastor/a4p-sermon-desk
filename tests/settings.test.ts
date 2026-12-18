@@ -368,6 +368,21 @@ describe("normalizeSettings", () => {
 		expect(legacy?.resultFontScale).toBe(100);
 	});
 
+	it("mapFontScale — 지도 창 글자 크기도 같은 규칙(기본 100, 90~150의 10 단위)", () => {
+		expect(DEFAULT_SETTINGS.mapFontScale).toBe(100);
+		expect(
+			normalizeSettings(settingsWith({ mapFontScale: 130 })).mapFontScale,
+		).toBe(130);
+		expect(
+			normalizeSettings(settingsWith({ mapFontScale: 200 as never }))
+				.mapFontScale,
+		).toBe(100);
+		expect(
+			normalizeSettings(settingsWith({ mapFontScale: undefined as never }))
+				.mapFontScale,
+		).toBe(100);
+	});
+
 	it("protectedTerms — 기본 [], 문자열 배열만 유지, 마이그레이션은 []", () => {
 		expect(DEFAULT_SETTINGS.protectedTerms).toEqual([]);
 		expect(

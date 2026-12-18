@@ -8,6 +8,7 @@ import {
 	normalizePath,
 	setIcon,
 	type Debouncer,
+	type Editor,
 } from "obsidian";
 import type { Database } from "sql.js";
 import type {
@@ -23,8 +24,10 @@ import {
 	RESULT_FONT_SCALES,
 	getActiveLexicons,
 	getActiveProfile,
+	isPathExcluded,
 	makeWeightResolver,
 } from "../settings";
+import { findRelated, type RelatedGroup } from "../related";
 import { buildCallout, calloutAlias, effectiveInsertMode } from "../insert";
 import { stripTagPrefix } from "../markdown-text";
 import { paragraphAround } from "../paragraph";
@@ -56,6 +59,7 @@ import { renderHitList, unmountHitList } from "./HitList";
 import { renderChatPanel, unmountChatPanel } from "./ChatPanel";
 import { AnswerPopupModal } from "./AnswerPopupModal";
 import { NotePopupModal } from "./NotePopupModal";
+import { RelatedMapModal } from "./RelatedMapModal";
 import {
 	MAX_CHUNKS_PER_NOTE,
 	buildContext,
@@ -168,6 +172,8 @@ export class RecallView extends ItemView {
 	private relevanceValueEl: HTMLElement | null = null;
 	private relevanceSaveTimer: number | null = null;
 	private pinnedHits: HybridHit[] = [];
+	/** 「이어진 노트」 계산 결과(노트 경로별) — 링크·테마·색인이 바뀌면 비운다. */
+	private relatedMemo = new Map<string, RelatedGroup[]>();
 	private activeTab: GroupId = "internal";
 	private queryCache = new Map<string, CachedQuery>();
 	private refreshGen = 0;
@@ -340,6 +346,11 @@ export class RecallView extends ItemView {
 		this.registerEvent(
 			this.app.workspace.on("editor-change", () => {
 				this.scheduleRefresh();
+			}),
+		);
+		this.registerEvent(
+			this.app.metadataCache.on("resolved", () => {
+				this.relatedMemo.clear();
 			}),
 		);
 
@@ -623,6 +634,7 @@ export class RecallView extends ItemView {
 	private async setActiveProfile(id: string): Promise<void> {
 		if (this.host.settings.activeProfileId === id) return;
 		this.host.settings.activeProfileId = id;
+		this.relatedMemo.clear();
 		await this.host.saveSettings();
 		this.updateProfileUI();
 		this.rerunLastSearch();
@@ -1134,6 +1146,7 @@ export class RecallView extends ItemView {
 		const isTag = state.mode === "tag";
 		if (isTag) this.tagRender = state;
 		else this.semanticRender = state;
+		this.relatedMemo.clear();
 		const settingMode = this.host.settings.searchMode;
 		const matches =
 			(settingMode === "tag" && isTag) ||
@@ -1209,6 +1222,9 @@ export class RecallView extends ItemView {
 				onTabChange: (tab) => this.setActiveTab(tab),
 				onPinResize: (r) => this.setPinRatio(r),
 				onOpenNote: (h) => this.openHit(h),
+				getRelated: (notePath) => this.getRelated(notePath),
+				onOpenRelated: (h, focusPath) =>
+					this.openRelatedMap(h, focusPath, state.queryTerms),
 				onOpenPopup: (h) =>
 					new NotePopupModal(
 						{
@@ -1542,8 +1558,72 @@ export class RecallView extends ItemView {
 		}
 	}
 
-	private async openHit(
+	/**
+	 * 「이어진 노트」 — 이 노트를 링크한 노트·같은 구절·같은 주제(related.ts).
+	 * 옵시디언이 이미 가진 링크 정보와 색인 DB만 쓴다(API 호출 없음).
+	 */
+	getRelated(notePath: string): RelatedGroup[] {
+		const cached = this.relatedMemo.get(notePath);
+		if (cached) return cached;
+		const settings = this.host.settings;
+		const resolveWeight = makeWeightResolver(settings);
+		const groups = findRelated(
+			notePath,
+			{
+				resolved: this.app.metadataCache.resolvedLinks,
+				unresolved: this.app.metadataCache.unresolvedLinks,
+			},
+			{
+				inScope: (p) => resolveWeight(p) > 0,
+				isExcluded: (p) => isPathExcluded(settings, p),
+			},
+			this.host.db,
+			getActiveLexicons(settings).map((l) => l.id),
+		);
+		this.relatedMemo.set(notePath, groups);
+		return groups;
+	}
+
+	/**
+	 * 이어진 노트 지도 — 결과 노트를 기준으로 이어진 노트를 두 칸으로 펼쳐 타고 들어가며 본다.
+	 * focusPath가 있으면(카드에서 누른 노트) 그 노트의 근거 문단을 펼친 채로 연다.
+	 */
+	private openRelatedMap(
 		hit: HybridHit,
+		focusPath: string | null,
+		queryTerms: string[],
+	): void {
+		new RelatedMapModal(
+			{
+				app: this.app,
+				getRelated: (notePath) => this.getRelated(notePath),
+				openNote: (notePath, pane) =>
+					void this.openHit(this.pathHit(notePath), pane),
+				insertLink: (notePath) =>
+					this.insertWikilink(this.pathHit(notePath)),
+				getFontScale: () => this.host.settings.mapFontScale,
+				setFontScale: (scale) => {
+					this.host.settings.mapFontScale = scale;
+					void this.host.saveSettings();
+				},
+			},
+			{
+				path: hit.notePath,
+				terms: queryTerms,
+				peekText: stripTagPrefix(hit.fullText),
+				shared: [],
+			},
+			focusPath,
+		).open();
+	}
+
+	/** 청크 없이 노트 경로만 아는 경우(이어진 노트)의 열기·링크 삽입용. */
+	private pathHit(notePath: string): Pick<HybridHit, "notePath" | "heading"> {
+		return { notePath, heading: null };
+	}
+
+	private async openHit(
+		hit: Pick<HybridHit, "notePath">,
 		pane: "split" | "tab" = "split",
 	): Promise<void> {
 		const target = normalizePath(hit.notePath).normalize("NFC");
@@ -1590,7 +1670,10 @@ export class RecallView extends ItemView {
 		return null;
 	}
 
-	private buildWikilink(hit: HybridHit, alias?: string): string {
+	private buildWikilink(
+		hit: Pick<HybridHit, "notePath" | "heading">,
+		alias?: string,
+	): string {
 		const file = this.app.vault.getAbstractFileByPath(hit.notePath);
 		const sourcePath = this.getSourcePath();
 		if (file instanceof TFile) {
@@ -1628,13 +1711,13 @@ export class RecallView extends ItemView {
 		}
 		const mode = effectiveInsertMode(this.host.settings.insertMode, altKey);
 		if (mode === "link") {
-			view.editor.replaceSelection(this.buildWikilink(hit));
-			new Notice("A4P Sermon Desk: 링크 삽입됨");
+			this.insertWikilink(hit);
 			return;
 		}
 		// 콜아웃은 블록이라 자기 줄에서 시작해야 하고, 커서 뒤 텍스트가
 		// 인용에 흡수(lazy continuation)되지 않게 빈 줄로 끊는다.
 		const { editor } = view;
+		const kept = this.keepSelectedText(editor);
 		const from = editor.getCursor("from");
 		const to = editor.getCursor("to");
 		const before = editor.getLine(from.line).slice(0, from.ch);
@@ -1642,7 +1725,49 @@ export class RecallView extends ItemView {
 		const prefix = before.trim() ? "\n" : "";
 		const suffix = after.trim() ? "\n" : "";
 		editor.replaceSelection(prefix + this.buildCalloutBlock(hit) + suffix);
-		new Notice("A4P Sermon Desk: 콜아웃 삽입됨");
+		new Notice(
+			kept
+				? "A4P Sermon Desk: 선택한 글 뒤에 콜아웃 삽입됨 (선택한 글은 그대로)"
+				: "A4P Sermon Desk: 콜아웃 삽입됨",
+		);
+	}
+
+	/**
+	 * 삽입이 선택한 글을 덮어쓰지 않게 한다 — 문단을 선택해 검색한 뒤 [링크 삽입]을 누르면
+	 * 선택이 남아 있어 그 문단이 링크로 바뀌며 지워지던 문제.
+	 * 선택이 있으면 그 끝(줄바꿈까지 선택했으면 앞 줄 끝)으로 커서를 옮기고 true를 돌려준다.
+	 */
+	private keepSelectedText(editor: Editor): boolean {
+		if (!editor.somethingSelected()) return false;
+		const from = editor.getCursor("from");
+		const to = editor.getCursor("to");
+		if (to.ch === 0 && to.line > from.line) {
+			const line = to.line - 1;
+			editor.setCursor({ line, ch: editor.getLine(line).length });
+		} else {
+			editor.setCursor(to);
+		}
+		return true;
+	}
+
+	private insertWikilink(hit: Pick<HybridHit, "notePath" | "heading">): void {
+		const view = this.findMarkdownView();
+		if (!view) {
+			new Notice("A4P Sermon Desk: 마크다운 노트를 먼저 열어주세요");
+			return;
+		}
+		const { editor } = view;
+		const kept = this.keepSelectedText(editor);
+		// 선택한 글 바로 뒤에 붙일 때는 한 칸 띄운다.
+		const cur = editor.getCursor();
+		const prev = cur.ch > 0 ? editor.getLine(cur.line).charAt(cur.ch - 1) : "";
+		const lead = kept && prev !== "" && !/\s/.test(prev) ? " " : "";
+		editor.replaceSelection(lead + this.buildWikilink(hit));
+		new Notice(
+			kept
+				? "A4P Sermon Desk: 선택한 글 뒤에 링크 삽입됨 (선택한 글은 그대로)"
+				: "A4P Sermon Desk: 링크 삽입됨",
+		);
 	}
 
 	private handleDragLink(e: DragEvent, hit: HybridHit): void {

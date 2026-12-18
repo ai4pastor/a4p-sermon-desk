@@ -1,6 +1,6 @@
 import { render, type ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
-import { App, Component, MarkdownRenderer } from "obsidian";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { App, Component, MarkdownRenderer, setIcon } from "obsidian";
 import type { HybridHit } from "../search/hybrid";
 import { VECTOR_NOISE_THRESHOLD, VECTOR_STRONG_SIM } from "../search/hybrid";
 import {
@@ -19,6 +19,8 @@ import {
 	stripTagPrefix,
 } from "../markdown-text";
 import { highlightRendered } from "./highlight-dom";
+import { linkBasename, type RelatedGroup, type RelatedKind } from "../related";
+import { formatVerse, parseNoteName } from "../related-label";
 
 export interface HitListProps {
 	internalHits: HybridHit[];
@@ -44,6 +46,10 @@ export interface HitListProps {
 	onPinResize: (ratio: number) => void;
 	onOpenNote?: (hit: HybridHit) => void;
 	onOpenPopup?: (hit: HybridHit) => void;
+	/** 「이어진 노트」 — 카드를 펼칠 때 그 노트와 관계로 이어진 노트를 돌려준다. */
+	getRelated?: (notePath: string) => RelatedGroup[];
+	/** 이어진 노트 지도 열기 — focusPath는 카드에서 누른 노트(없으면 전체만). */
+	onOpenRelated?: (hit: HybridHit, focusPath: string | null) => void;
 }
 
 export function renderHitList(
@@ -93,6 +99,12 @@ function HitList(props: HitListProps) {
 			onDragLink={(e) => props.onDragLink(e, h)}
 			onOpenNote={props.onOpenNote}
 			onOpenPopup={props.onOpenPopup}
+			getRelated={props.getRelated}
+			onOpenRelated={
+				props.onOpenRelated
+					? (focus) => props.onOpenRelated?.(h, focus)
+					: undefined
+			}
 		/>
 	);
 	const hasPin = pinnedHits.length > 0;
@@ -230,6 +242,8 @@ function HitCard(props: {
 	onDragLink: (e: DragEvent) => void;
 	onOpenNote?: (h: HybridHit) => void;
 	onOpenPopup?: (h: HybridHit) => void;
+	getRelated?: (notePath: string) => RelatedGroup[];
+	onOpenRelated?: (focusPath: string | null) => void;
 }) {
 	const {
 		rank,
@@ -249,6 +263,8 @@ function HitCard(props: {
 		onDragLink,
 		onOpenNote,
 		onOpenPopup,
+		getRelated,
+		onOpenRelated,
 	} = props;
 
 	const flags: string[] = [];
@@ -268,6 +284,11 @@ function HitCard(props: {
 		(t) => !matchedKeySet.has(t),
 	);
 	const ex = showAnalysis ? explainHit(hit, topScore) : null;
+	// 펼쳤을 때만 계산(그래프를 한두 번 훑는다) — 결과는 RecallView가 노트별로 기억한다.
+	const related = useMemo(
+		() => (expanded && getRelated ? getRelated(hit.notePath) : []),
+		[expanded, hit.notePath, getRelated],
+	);
 
 	return (
 		<div
@@ -279,11 +300,14 @@ function HitCard(props: {
 			{isPinned && !expanded ? (
 				<span class="wr-pin-marker">📌</span>
 			) : null}
-			<div class={`wr-rank${isPinned ? " wr-rank-pin" : ""}`}>
-				{isPinned ? "📌" : rank}
-			</div>
 			<div class="wr-body">
-				<div class="wr-title">{hit.noteTitle}</div>
+				{/* 번호는 제목 줄 앞의 꼬리표 — 아래 내용은 카드 폭 전체를 쓴다 */}
+				<div class="wr-head">
+					<div class={`wr-rank${isPinned ? " wr-rank-pin" : ""}`}>
+						{isPinned ? "📌" : rank}
+					</div>
+					<div class="wr-title">{hit.noteTitle}</div>
+				</div>
 				{folder ? (
 					<div class="wr-path" title={folder}>
 						{shortFolder(folder)}
@@ -353,6 +377,9 @@ function HitCard(props: {
 						hidden={!expanded}
 					/>
 				) : null}
+				{expanded && related.length > 0 ? (
+					<RelatedPanel groups={related} onOpen={onOpenRelated} />
+				) : null}
 				{ex ? <ScoreBar ex={ex} /> : null}
 				{ex ? <WhyPanel ex={ex} hit={hit} /> : null}
 				<div class="wr-meta">
@@ -411,6 +438,121 @@ function HitCard(props: {
 					</div>
 				) : null}
 			</div>
+		</div>
+	);
+}
+
+// ── 이어진 노트: 링크한 노트 · 같은 구절 · 같은 주제 ────────────────────
+
+const RELATED_LABEL: Record<RelatedKind, string> = {
+	source: "링크한 노트",
+	verse: "같은 구절",
+	topic: "같은 주제",
+};
+
+const RELATED_HINT: Record<RelatedKind, string> = {
+	source: "이 노트를 링크한 노트 — 설교조각이면 원래 설교",
+	verse: "같은 성경 구절을 다룬 노트 — 이 노트에 구절이 없으면 원래 설교의 구절로 찾음",
+	topic: "어휘 사전 키워드·태그를 함께 가진 노트",
+};
+
+/** 그룹 머리 아이콘(Lucide) — 지도 창(RelatedMapModal)과 같은 것. */
+const RELATED_ICON: Record<RelatedKind, string> = {
+	source: "link",
+	verse: "book-open",
+	topic: "tags",
+};
+
+/** preact 안에서 옵시디언 번들 아이콘 그리기. */
+function LucideIcon({ name }: { name: string }) {
+	const ref = useRef<HTMLSpanElement>(null);
+	useEffect(() => {
+		if (ref.current) setIcon(ref.current, name);
+	}, [name]);
+	return <span class="wr-related-icon" ref={ref} />;
+}
+
+/** 그룹마다 먼저 보여 줄 개수 — 나머지는 [+N개 더]. */
+const RELATED_FIRST: Record<RelatedKind, number> = {
+	source: 2,
+	verse: 3,
+	topic: 3,
+};
+
+function RelatedPanel(props: {
+	groups: RelatedGroup[];
+	/** 이어진 노트 지도 열기 — 누른 노트를 펼친 채로(null이면 전체만). */
+	onOpen?: (focusPath: string | null) => void;
+}) {
+	const [open, setOpen] = useState<Set<RelatedKind>>(new Set());
+	return (
+		<div class="wr-related" onClick={(e) => e.stopPropagation()}>
+			<div class="wr-related-head">
+				<span>이어진 노트</span>
+				<button
+					class="wr-related-map"
+					title="이어진 노트 전체를 한 화면에 펼쳐 타고 들어가며 봅니다"
+					onClick={() => props.onOpen?.(null)}
+				>
+					지도로 보기
+				</button>
+			</div>
+			{props.groups.map((g) => {
+				const first = RELATED_FIRST[g.kind];
+				const shown = open.has(g.kind) ? g.items : g.items.slice(0, first);
+				const rest = g.items.length - shown.length;
+				return (
+					<div
+						class={`wr-related-group wr-related-group-${g.kind}`}
+						key={g.kind}
+					>
+						<div class="wr-related-kind" title={RELATED_HINT[g.kind]}>
+							<LucideIcon name={RELATED_ICON[g.kind]} />
+							<span>{RELATED_LABEL[g.kind]}</span>
+							<span class="wr-related-count">{g.items.length}</span>
+						</div>
+						<div class="wr-related-items">
+							{shown.map((it) => (
+								<button
+									class="wr-related-item"
+									key={it.path}
+									title={`${it.path} — 눌러서 지도에서 보기`}
+									onClick={() => props.onOpen?.(it.path)}
+								>
+									<span class="wr-related-title">
+										{parseNoteName(linkBasename(it.path)).title}
+									</span>
+									{it.shared.length > 0 ? (
+										<span class="wr-related-shared">
+											{it.shared.slice(0, 2).map((k) => (
+												<span
+													class={`wr-rel-chip wr-rel-chip-${g.kind}`}
+													key={k}
+												>
+													{g.kind === "verse" ? formatVerse(k) : k}
+												</span>
+											))}
+											{it.shared.length > 2 ? (
+												<span class="wr-rel-chip-more">
+													+{it.shared.length - 2}
+												</span>
+											) : null}
+										</span>
+									) : null}
+								</button>
+							))}
+							{rest > 0 ? (
+								<button
+									class="wr-related-more"
+									onClick={() => setOpen(new Set(open).add(g.kind))}
+								>
+									+{rest}개 더
+								</button>
+							) : null}
+						</div>
+					</div>
+				);
+			})}
 		</div>
 	);
 }
