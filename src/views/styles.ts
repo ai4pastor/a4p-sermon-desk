@@ -204,17 +204,24 @@ export const WR_STYLES = `
 	opacity: 0.5;
 	cursor: default;
 }
+/* 안내 한 줄(찾는 중·결과 없음·오류) + 일시정지 버튼 — 둘 다 없으면 줄째 사라진다 */
 .wr-status-row {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	margin: 0 0 10px;
-	padding: 0 0 8px;
-	border-bottom: 1px solid var(--background-modifier-border-hover);
+	margin: 0 0 8px;
+	padding: 0 2px;
 }
-.wr-status-row .wr-status {
+.wr-status-row.is-empty {
+	display: none;
+}
+.wr-status-line {
 	flex: 1;
 	min-width: 0;
+	margin: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.5;
 }
 .wr-root .wr-btn-pause {
 	display: inline-flex;
@@ -309,36 +316,84 @@ export const WR_STYLES = `
 	flex-direction: column;
 	gap: 8px;
 }
-.wr-tabs {
+/* 내 메모 | 외부 자료 — 밑줄 탭(아이콘 · 이름 · 개수 알약). 종류 색(--wr-kind)은 카드 왼쪽 띠와 같다.
+   설정 창의 .wr-tabs · 옵시디언 기본 button과 섞이지 않게 이름과 접두를 따로 쓴다. */
+.wr-tab-internal,
+.wr-card-internal {
+	--wr-kind: var(--interactive-accent);
+}
+.wr-tab-external,
+.wr-card-external {
+	--wr-kind: var(--color-red, #e05c5c);
+}
+.wr-list-tabs {
 	flex: 0 0 auto;
 	display: flex;
 	gap: 4px;
 	margin-bottom: 8px;
-	border-bottom: 1px solid var(--background-modifier-border);
+	border-bottom: 1px solid var(--background-modifier-border-hover);
 }
-.wr-tab-btn {
+.wr-root .wr-tab-btn {
 	flex: 1;
-	padding: 8px 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-width: 0;
+	height: auto;
+	padding: 7px 8px;
+	box-shadow: none;
 	background: transparent;
 	color: var(--text-muted);
-	border: none;
+	border: 0;
 	border-bottom: 2px solid transparent;
+	border-radius: 0;
 	cursor: pointer;
-	font-size: var(--font-ui-smaller);
+	font-size: var(--font-ui-small);
 	font-weight: 500;
+	white-space: nowrap;
 	transition: color 0.12s ease, border-color 0.12s ease;
 	margin-bottom: -1px;
 }
-.wr-tab-btn:hover { color: var(--text-normal); }
-.wr-tab-btn.is-active {
+.wr-root .wr-tab-btn:hover {
+	background: transparent;
 	color: var(--text-normal);
-	font-weight: 600;
 }
-.wr-tab-internal.is-active {
-	border-bottom-color: var(--interactive-accent);
+.wr-root .wr-tab-btn.is-active {
+	color: var(--text-normal);
+	font-weight: 700;
+	border-bottom-color: var(--wr-kind);
 }
-.wr-tab-external.is-active {
-	border-bottom-color: var(--color-red, #e05c5c);
+/* 키워드(형광 표시) 토글 — 탭 줄 오른쪽 끝의 작은 칩 */
+.wr-root .wr-marks-toggle {
+	flex: 0 0 auto;
+	align-self: center;
+	margin: 0 0 4px 4px;
+}
+.wr-tab-icon {
+	display: inline-flex;
+}
+.wr-tab-icon svg {
+	width: 14px;
+	height: 14px;
+}
+.wr-tab-btn.is-active .wr-tab-icon {
+	color: var(--wr-kind);
+}
+.wr-tab-count {
+	min-width: 20px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: 11px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.6;
+}
+.wr-tab-btn.is-active .wr-tab-count {
+	background: var(--wr-kind);
+	color: var(--text-on-accent);
 }
 .wr-tab-content {
 	flex: 1;
@@ -366,7 +421,7 @@ export const WR_STYLES = `
 	border-radius: 8px;
 	background: var(--background-primary);
 	cursor: pointer;
-	transition: background-color 0.12s ease, border-color 0.12s ease;
+	transition: border-color 0.12s ease, box-shadow 0.12s ease;
 	display: flex;
 	gap: 10px;
 	align-items: flex-start;
@@ -379,13 +434,7 @@ export const WR_STYLES = `
 	bottom: 8px;
 	width: 3px;
 	border-radius: 2px;
-	background: var(--text-faint);
-}
-.wr-card-internal::before {
-	background: var(--interactive-accent);
-}
-.wr-card-external::before {
-	background: var(--color-red, #e05c5c);
+	background: var(--wr-kind, var(--text-faint));
 }
 .wr-card.wr-card-pinned,
 .wr-card.wr-card-pinned:hover {
@@ -463,6 +512,49 @@ export const WR_STYLES = `
 	align-items: center;
 	margin-top: 4px;
 }
+/* 펼친 카드의 버튼 — 옵시디언 기본 button(높이·그림자)을 눌러 같은 높이·같은 모양으로.
+   [노트 열기]만 채움, 나머지는 외곽선. */
+.wr-root .wr-actions button {
+	height: auto;
+	margin: 0;
+	padding: 4px 10px;
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 6px;
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 11px;
+	line-height: 1.5;
+}
+.wr-root .wr-actions button:hover {
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+}
+.wr-root .wr-actions button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.wr-btn-icon {
+	display: inline-flex;
+}
+.wr-btn-icon svg {
+	width: 13px;
+	height: 13px;
+}
+.wr-popup-actions .wr-btn-icon {
+	margin-right: 4px;
+}
+.wr-root .wr-actions .wr-open-btn,
+.wr-root .wr-actions .wr-open-btn:hover {
+	border-color: var(--interactive-accent);
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+.wr-root .wr-actions .wr-pin-btn.is-pinned {
+	border-color: var(--color-red, #e05c5c);
+	color: var(--color-red, #e05c5c);
+}
 .wr-pin-btn,
 .wr-link-btn {
 	padding: 4px 10px;
@@ -483,14 +575,14 @@ export const WR_STYLES = `
 	border-color: var(--color-red, #e05c5c);
 	color: var(--color-red, #e05c5c);
 }
+/* 마우스를 올리면 바탕은 그대로 두고 테두리 전체에 종류 색이 들어온다. 펼친 카드는 그 테두리가 두 겹(굵게). */
 .wr-card:hover {
-	background: var(--background-modifier-hover);
-	border-color: var(--background-modifier-border-hover);
+	border-color: var(--wr-kind, var(--background-modifier-border-hover));
 }
 .wr-card-expanded,
 .wr-card-expanded:hover {
-	background: var(--background-secondary);
-	border-color: var(--interactive-accent);
+	border-color: var(--wr-kind, var(--interactive-accent));
+	box-shadow: inset 0 0 0 1px var(--wr-kind, var(--interactive-accent));
 }
 /* 번호 + 제목 한 줄 — 번호는 테두리 있는 꼬리표로 제목과 분명히 가른다 */
 .wr-head {
@@ -516,8 +608,8 @@ export const WR_STYLES = `
 	justify-content: center;
 }
 .wr-card-expanded .wr-rank {
-	background: var(--interactive-accent);
-	border-color: var(--interactive-accent);
+	background: var(--wr-kind, var(--interactive-accent));
+	border-color: var(--wr-kind, var(--interactive-accent));
 	color: var(--text-on-accent);
 }
 .wr-body {
@@ -537,9 +629,17 @@ export const WR_STYLES = `
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+.wr-subhead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+}
 .wr-heading {
 	display: inline-block;
 	align-self: flex-start;
+	min-width: 0;
 	padding: 1px 6px;
 	border-radius: 4px;
 	background: var(--background-modifier-border);
@@ -927,11 +1027,14 @@ export const WR_STYLES = `
 	opacity: 0.4;
 	cursor: default;
 }
+/* 옵시디언 기본 button은 가운데 정렬 flex라 긴 이름이 양쪽에서 잘린다 → 블록으로 바꿔 끝만 …으로 */
 .wr-map .wr-map-crumb {
-	max-width: 240px;
+	display: inline-block;
+	max-width: min(320px, 100%);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	text-align: left;
 }
 .wr-map .wr-map-crumb.is-current {
 	background: var(--interactive-accent);
@@ -1338,10 +1441,21 @@ export const WR_STYLES = `
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
-.wr-map-tree-rest {
-	padding-left: 12px;
+.wr-map .wr-map-tree-rest {
+	display: block;
+	height: auto;
+	padding: 1px 8px 1px 12px;
+	border: 0;
+	border-radius: 4px;
+	box-shadow: none;
+	background: transparent;
+	color: var(--wr-rel-color);
 	font-size: 11px;
-	color: var(--text-faint);
+	font-weight: 600;
+	cursor: pointer;
+}
+.wr-map .wr-map-tree-rest:hover {
+	text-decoration: underline;
 }
 .wr-map-md {
 	font-size: var(--font-ui-small);
@@ -1635,7 +1749,7 @@ export const WR_STYLES = `
 .wr-sibling-chip {
 	display: inline-flex;
 	align-items: center;
-	margin: 2px 0 0;
+	flex: 0 0 auto;
 	padding: 0 6px;
 	border-radius: 8px;
 	font-size: 10px;

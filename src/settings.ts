@@ -131,6 +131,8 @@ export interface WeightedRecallSettings {
 	autoSearch: boolean;
 	/** 🔬 분석 — 결과 카드에 점수 구성(어휘·의미·가중치)과 "왜 이 결과?" 근거 표시. */
 	showAnalysis: boolean;
+	/** 키워드 — 결과 카드의 미리보기·펼친 본문에 검색어와 일치한 단어를 형광으로 표시. 기본 꺼짐(읽기 우선). */
+	showKeywordMarks: boolean;
 	/** 검색 결과 카드 개수(10/20/50). 채팅 참고 자료 수(chatTopK)와는 별개. */
 	resultCount: ResultCount;
 	/** 검색 결과 카드 글자 크기(%, 90~150). 카드만 확대·축소 — 헤더·채팅은 그대로. */
@@ -206,6 +208,7 @@ export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	chatTopK: DEFAULT_CHAT_TOP_K,
 	autoSearch: false,
 	showAnalysis: false,
+	showKeywordMarks: false,
 	resultCount: DEFAULT_RESULT_COUNT,
 	resultFontScale: DEFAULT_RESULT_FONT_SCALE,
 	mapFontScale: DEFAULT_RESULT_FONT_SCALE,
@@ -372,6 +375,7 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 		chatTopK: clampChatTopK(d.chatTopK),
 		autoSearch: d.autoSearch === true,
 		showAnalysis: false,
+		showKeywordMarks: false,
 		resultCount: DEFAULT_RESULT_COUNT,
 		resultFontScale: DEFAULT_RESULT_FONT_SCALE,
 		mapFontScale: DEFAULT_RESULT_FONT_SCALE,
@@ -421,6 +425,7 @@ export function migrateLegacySettings(
 		chatTopK: DEFAULT_CHAT_TOP_K,
 		autoSearch: false,
 		showAnalysis: false,
+		showKeywordMarks: false,
 		resultCount: DEFAULT_RESULT_COUNT,
 		resultFontScale: DEFAULT_RESULT_FONT_SCALE,
 		mapFontScale: DEFAULT_RESULT_FONT_SCALE,
@@ -576,6 +581,7 @@ export function normalizeSettings(
 		chatTopK: clampChatTopK(settings.chatTopK),
 		autoSearch: settings.autoSearch === true,
 		showAnalysis: settings.showAnalysis === true,
+		showKeywordMarks: settings.showKeywordMarks === true,
 		resultCount: normalizeResultCount(settings.resultCount),
 		resultFontScale: normalizeResultFontScale(settings.resultFontScale),
 		mapFontScale: normalizeResultFontScale(settings.mapFontScale),

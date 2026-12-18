@@ -9,7 +9,7 @@ import {
 	type HitExplanation,
 } from "../search/explain";
 import { type GroupId, type InsertMode, internalToWeight10 } from "../settings";
-import { INSERT_LABEL } from "../insert";
+import { INSERT_ICON, INSERT_LABEL } from "../insert";
 import {
 	buildTermRegex,
 	makeSnippet,
@@ -31,6 +31,9 @@ export interface HitListProps {
 	activeTab: GroupId;
 	/** 🔬 분석 — 카드에 점수 막대·"왜 이 결과?" 표시. */
 	showAnalysis: boolean;
+	/** 키워드 — 미리보기·펼친 본문에 일치한 단어를 형광으로 표시. */
+	showMarks: boolean;
+	onToggleMarks: () => void;
 	/** 현재 결과 1위 finalScore(상대 막대 기준). 핀 카드는 초과 가능 → clamp. */
 	topScore: number;
 	pinRatio: number;
@@ -92,6 +95,7 @@ function HitList(props: HitListProps) {
 			isPinned={isPinned}
 			insertMode={props.insertMode}
 			showAnalysis={props.showAnalysis}
+			showMarks={props.showMarks}
 			topScore={props.topScore}
 			onToggle={() => props.onToggleExpand(h.chunkId)}
 			onTogglePin={() => props.onTogglePin(h.chunkId, h)}
@@ -130,14 +134,16 @@ function HitList(props: HitListProps) {
 				class="wr-tabs-wrap"
 				style={{ flex: `${hasPin ? 1 - props.pinRatio : 1} 1 0` }}
 			>
-				<div class="wr-tabs">
+				<div class="wr-list-tabs">
 					<button
 						class={`wr-tab-btn wr-tab-internal${
 							props.activeTab === "internal" ? " is-active" : ""
 						}`}
 						onClick={() => props.onTabChange("internal")}
 					>
-						📝 내 메모 ({internalHits.length})
+						<LucideIcon name="notebook-pen" cls="wr-tab-icon" />
+						<span>내 메모</span>
+						<span class="wr-tab-count">{internalHits.length}</span>
 					</button>
 					<button
 						class={`wr-tab-btn wr-tab-external${
@@ -145,7 +151,24 @@ function HitList(props: HitListProps) {
 						}`}
 						onClick={() => props.onTabChange("external")}
 					>
-						🔗 외부 자료 ({externalHits.length})
+						<LucideIcon name="library" cls="wr-tab-icon" />
+						<span>외부 자료</span>
+						<span class="wr-tab-count">{externalHits.length}</span>
+					</button>
+					<button
+						class={`wr-chip wr-chip-toggle wr-marks-toggle${
+							props.showMarks ? " is-active" : ""
+						}`}
+						aria-pressed={props.showMarks}
+						title={
+							props.showMarks
+								? "검색한 글과 일치한 단어를 형광으로 표시 중 — 눌러서 숨기기"
+								: "검색한 글과 일치한 단어를 형광으로 표시"
+						}
+						onClick={props.onToggleMarks}
+					>
+						<LucideIcon name="highlighter" cls="wr-tab-icon" />
+						<span>키워드</span>
 					</button>
 				</div>
 				<section
@@ -235,6 +258,7 @@ function HitCard(props: {
 	isPinned: boolean;
 	insertMode: InsertMode;
 	showAnalysis: boolean;
+	showMarks: boolean;
 	topScore: number;
 	onToggle: () => void;
 	onTogglePin: () => void;
@@ -256,6 +280,7 @@ function HitCard(props: {
 		isPinned,
 		insertMode,
 		showAnalysis,
+		showMarks,
 		topScore,
 		onToggle,
 		onTogglePin,
@@ -277,6 +302,8 @@ function HitCard(props: {
 
 	const folder = folderOf(hit.notePath);
 	const snippet = makeSnippet(hit.fullText, queryTerms);
+	// 형광 표시는 「키워드」를 켰을 때만 — 미리보기 위치(스니펫)는 늘 검색어 기준으로 고른다.
+	const markTerms = showMarks ? queryTerms : NO_TERMS;
 	const chips = (hit.matchedKeys ?? []).slice(0, MAX_KEY_CHIPS);
 	// 노트 태그(색인 접두에서) — 매칭 근거 칩과 겹치는 것은 빼고 무채색 칩으로.
 	const matchedKeySet = new Set((hit.matchedKeys ?? []).map((k) => k.key));
@@ -313,23 +340,28 @@ function HitCard(props: {
 						{shortFolder(folder)}
 					</div>
 				) : null}
-				{hit.heading ? (
-					<div class="wr-heading">
-						{stripInlineMarkdown(hit.heading)}
+				{/* 소제목 칩과 「+N 문단」 칩은 한 줄에 나란히 */}
+				{hit.heading || (hit.noteHitCount ?? 1) > 1 ? (
+					<div class="wr-subhead">
+						{hit.heading ? (
+							<div class="wr-heading">
+								{stripInlineMarkdown(hit.heading)}
+							</div>
+						) : null}
+						{(hit.noteHitCount ?? 1) > 1 ? (
+							<span
+								class="wr-sibling-chip"
+								title={`이 노트에서 관련 문단 ${(hit.noteHitCount ?? 1) - 1}개 더 매칭 — 가장 높은 문단만 표시`}
+							>
+								+{(hit.noteHitCount ?? 1) - 1} 문단
+							</span>
+						) : null}
 					</div>
-				) : null}
-				{(hit.noteHitCount ?? 1) > 1 ? (
-					<span
-						class="wr-sibling-chip"
-						title={`이 노트에서 관련 문단 ${(hit.noteHitCount ?? 1) - 1}개 더 매칭 — 가장 높은 문단만 표시`}
-					>
-						+{(hit.noteHitCount ?? 1) - 1} 문단
-					</span>
 				) : null}
 				<div
 					class={`wr-preview${expanded ? " wr-hidden" : ""}`}
 				>
-					{highlightText(snippet, queryTerms)}
+					{highlightText(snippet, markTerms)}
 				</div>
 				{chips.length > 0 ? (
 					<div class="wr-keychips">
@@ -371,7 +403,7 @@ function HitCard(props: {
 					<MarkdownPanel
 						text={stripTagPrefix(hit.fullText)}
 						sourcePath={hit.notePath}
-						terms={queryTerms}
+						terms={markTerms}
 						app={app}
 						component={component}
 						hidden={!expanded}
@@ -388,7 +420,8 @@ function HitCard(props: {
 							{internalToWeight10(hit.noteWeight)}/10
 						</span>
 					</span>
-					{flags.length > 0 ? (
+					{/* 순위 기호(B·V·H·일치 수)는 점검용 — 분석을 켰을 때만 */}
+					{showAnalysis && flags.length > 0 ? (
 						<span class="wr-flags">{flags.join(" ")}</span>
 					) : null}
 				</div>
@@ -413,7 +446,8 @@ function HitCard(props: {
 									onOpenPopup(hit);
 								}}
 							>
-								🔍 팝업 보기
+								<LucideIcon name="search" cls="wr-btn-icon" />
+								팝업 보기
 							</button>
 						) : null}
 						<button
@@ -424,6 +458,10 @@ function HitCard(props: {
 								onInsertLink(e.altKey);
 							}}
 						>
+							<LucideIcon
+								name={INSERT_ICON[insertMode]}
+								cls="wr-btn-icon"
+							/>
 							{INSERT_LABEL[insertMode]}
 						</button>
 						<button
@@ -433,7 +471,11 @@ function HitCard(props: {
 								onTogglePin();
 							}}
 						>
-							{isPinned ? "📌 핀 해제" : "📌 핀 고정"}
+							<LucideIcon
+								name={isPinned ? "pin-off" : "pin"}
+								cls="wr-btn-icon"
+							/>
+							{isPinned ? "핀 해제" : "핀 고정"}
 						</button>
 					</div>
 				) : null}
@@ -464,12 +506,18 @@ const RELATED_ICON: Record<RelatedKind, string> = {
 };
 
 /** preact 안에서 옵시디언 번들 아이콘 그리기. */
-function LucideIcon({ name }: { name: string }) {
+function LucideIcon({
+	name,
+	cls = "wr-related-icon",
+}: {
+	name: string;
+	cls?: string;
+}) {
 	const ref = useRef<HTMLSpanElement>(null);
 	useEffect(() => {
 		if (ref.current) setIcon(ref.current, name);
 	}, [name]);
-	return <span class="wr-related-icon" ref={ref} />;
+	return <span class={cls} ref={ref} />;
 }
 
 /** 그룹마다 먼저 보여 줄 개수 — 나머지는 [+N개 더]. */
@@ -857,6 +905,7 @@ function MarkdownPanel(props: {
 	);
 }
 
+const NO_TERMS: string[] = [];
 const MAX_KEY_CHIPS = 6;
 const MAX_TAG_CHIPS = 5;
 

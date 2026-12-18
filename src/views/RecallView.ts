@@ -136,6 +136,7 @@ export class RecallView extends ItemView {
 	private host: RecallViewHost;
 	private debouncedRefresh: Debouncer<[], void>;
 	private statusEl: HTMLElement | null = null;
+	private statusRowEl: HTMLElement | null = null;
 	private mountEl: HTMLElement | null = null;
 	private currentTrackedPath: string | null = null;
 	private selectionPollId: number | null = null;
@@ -307,11 +308,13 @@ export class RecallView extends ItemView {
 		// 삽입 그룹은 분석 칩이 만들어진 뒤 채운다(updateInsertModeUI → updateAnalysisUI).
 		this.updateInsertModeUI();
 
-		// ── 상태줄 + 자동 갱신 일시정지 버튼(autoSearch 켬 + 검색 모드일 때만 표시) ──
+		// ── 안내 한 줄 + 자동 갱신 일시정지 버튼(autoSearch 켬 + 검색 모드일 때만 표시) ──
+		// 결과가 나오면 안내는 비운다(개수는 탭, 관련도는 슬라이더에 이미 있다) — 둘 다 없으면 줄째 숨긴다.
 		const statusRow = root.createDiv({ cls: "wr-status-row" });
+		this.statusRowEl = statusRow;
 		this.statusEl = statusRow.createEl("p", {
 			text: "활성 노트를 분석합니다…",
-			cls: "wr-status",
+			cls: "wr-status-line",
 		});
 		this.pauseToggleEl = statusRow.createEl("button", {
 			cls: "wr-btn-pause",
@@ -532,6 +535,14 @@ export class RecallView extends ItemView {
 		this.updateInsertModeUI();
 	}
 
+	/** 키워드 토글(결과 탭 줄 오른쪽) — 일치한 단어의 형광 표시를 켜고 끈다. 기본 꺼짐. */
+	private async setShowKeywordMarks(on: boolean): Promise<void> {
+		if (this.host.settings.showKeywordMarks === on) return;
+		this.host.settings.showKeywordMarks = on;
+		await this.host.saveSettings();
+		this.doRender();
+	}
+
 	private async setShowAnalysis(on: boolean): Promise<void> {
 		if (this.host.settings.showAnalysis === on) return;
 		this.host.settings.showAnalysis = on;
@@ -668,6 +679,7 @@ export class RecallView extends ItemView {
 	updateAutoSearchUI(): void {
 		const auto = this.host.settings.autoSearch;
 		this.pauseToggleEl?.toggle(auto && this.viewMode === "search");
+		this.syncStatusRow();
 		if (auto) {
 			this.scheduleRefresh();
 		} else if (!this.getCurrentRender()) {
@@ -701,6 +713,7 @@ export class RecallView extends ItemView {
 		this.chatMountEl?.toggleClass("wr-hidden", !chat);
 		// 일시정지 버튼은 검색 전용 컨트롤.
 		this.pauseToggleEl?.toggle(this.host.settings.autoSearch && !chat);
+		this.syncStatusRow();
 		this.updateModeUI();
 		if (chat) this.renderChat();
 	}
@@ -783,6 +796,17 @@ export class RecallView extends ItemView {
 
 	private setStatus(text: string): void {
 		if (this.statusEl) this.statusEl.setText(text);
+		this.syncStatusRow();
+	}
+
+	/** 안내 글도 일시정지 버튼도 없으면 줄을 숨긴다(채팅 모드의 wr-hidden과 따로 — 서로 덮어쓰지 않게). */
+	private syncStatusRow(): void {
+		const pauseShown =
+			this.host.settings.autoSearch && this.viewMode === "search";
+		this.statusRowEl?.toggleClass(
+			"is-empty",
+			!this.statusEl?.textContent && !pauseShown,
+		);
 	}
 
 	private clearList(): void {
@@ -1203,6 +1227,11 @@ export class RecallView extends ItemView {
 				activeTab: this.activeTab,
 				insertMode: this.host.settings.insertMode,
 				showAnalysis: this.host.settings.showAnalysis,
+				showMarks: this.host.settings.showKeywordMarks,
+				onToggleMarks: () =>
+					void this.setShowKeywordMarks(
+						!this.host.settings.showKeywordMarks,
+					),
 				topScore,
 				pinRatio: this.pinRatio,
 				app: this.app,
@@ -1245,15 +1274,7 @@ export class RecallView extends ItemView {
 		if (total === 0) {
 			this.setStatus(`관련 자료를 찾지 못했습니다 (${label})`);
 		} else {
-			const parts: string[] = [
-				`📝 ${internalHits.length}`,
-				`🔗 ${externalHits.length}`,
-			];
-			if (pinCount > 0) parts.push(`📌 ${pinCount}`);
-			const suffix = t < 10 ? ` · 관련도 ${t}/10` : "";
-			this.setStatus(
-				`${label} 기준 ${parts.join(" / ")}${suffix}`,
-			);
+			this.setStatus("");
 		}
 	}
 
@@ -1290,6 +1311,10 @@ export class RecallView extends ItemView {
 		const row1 = el.createDiv({ cls: "wr-qs-row" });
 		row1.createSpan({ text: "검색어", cls: "wr-qs-label" });
 		row1.createSpan({ text: `“${short}”`, cls: "wr-qs-text", title: s.text });
+		row1.createSpan({
+			text: `${this.modeLabel(state.mode)} 기준`,
+			cls: "wr-qs-muted",
+		});
 
 		if (s.keys) {
 			const k = s.keys;

@@ -291,6 +291,23 @@ describe("normalizeSettings", () => {
 		expect(normalizeIdeaCallout("")).toBe("quote");
 	});
 
+	it("showKeywordMarks — 기본 false, 누락/비불리언은 false, true만 유지", () => {
+		expect(DEFAULT_SETTINGS.showKeywordMarks).toBe(false);
+		expect(
+			normalizeSettings(
+				settingsWith({ showKeywordMarks: undefined as never }),
+			).showKeywordMarks,
+		).toBe(false);
+		expect(
+			normalizeSettings(settingsWith({ showKeywordMarks: 1 as never }))
+				.showKeywordMarks,
+		).toBe(false);
+		expect(
+			normalizeSettings(settingsWith({ showKeywordMarks: true }))
+				.showKeywordMarks,
+		).toBe(true);
+	});
+
 	it("showAnalysis — 기본 false, 누락/비불리언은 false, true만 유지 (마이그레이션 포함)", () => {
 		expect(DEFAULT_SETTINGS.showAnalysis).toBe(false);
 		expect(

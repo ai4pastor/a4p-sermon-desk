@@ -6,8 +6,14 @@ import type { InsertMode } from "./settings";
 
 /** 카드 버튼·팝업 버튼 공용 라벨. */
 export const INSERT_LABEL: Record<InsertMode, string> = {
-	link: "🔗 링크 삽입",
-	callout: "💬 콜아웃 삽입",
+	link: "링크 삽입",
+	callout: "콜아웃 삽입",
+};
+
+/** 라벨 앞에 붙는 아이콘(Lucide 이름). */
+export const INSERT_ICON: Record<InsertMode, string> = {
+	link: "link",
+	callout: "message-square-quote",
 };
 
 /** Option(Alt)을 누른 채 드래그·클릭하면 이번 한 번만 반대 방식. */

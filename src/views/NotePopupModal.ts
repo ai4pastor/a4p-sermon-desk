@@ -6,10 +6,11 @@ import {
 	MarkdownRenderer,
 	Modal,
 	TFile,
+	setIcon,
 } from "obsidian";
 import type { HybridHit } from "../search/hybrid";
 import type { InsertMode } from "../settings";
-import { INSERT_LABEL } from "../insert";
+import { INSERT_ICON, INSERT_LABEL } from "../insert";
 import { stripInlineMarkdown } from "../markdown-text";
 import { pickAnchor } from "../anchor";
 import { collectBlocks, highlightRendered } from "./highlight-dom";
@@ -75,9 +76,13 @@ export class NotePopupModal extends Modal {
 			void this.host.openHit(this.hit, "tab");
 		});
 		const linkBtn = actions.createEl("button", {
-			text: INSERT_LABEL[this.host.insertMode],
 			title: "Option(Alt)+클릭: 반대 방식으로 삽입",
 		});
+		setIcon(
+			linkBtn.createSpan({ cls: "wr-btn-icon" }),
+			INSERT_ICON[this.host.insertMode],
+		);
+		linkBtn.createSpan({ text: INSERT_LABEL[this.host.insertMode] });
 		linkBtn.addEventListener("click", (e) => {
 			this.host.insertLink(this.hit, e.altKey);
 		});

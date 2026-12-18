@@ -427,23 +427,32 @@ export class RelatedMapModal extends Modal {
 			head.addEventListener("click", () => {
 				rightPane()?.sectionEls.get(kind)?.scrollIntoView({ block: "start" });
 			});
-			const shown = section.items.slice(0, OVERVIEW_LEAVES);
-			for (const spec of shown) {
+			const addLeaf = (spec: MapNodeSpec, before: HTMLElement | null): void => {
 				const leaf = branch.createEl("button", {
 					cls: "wr-map-tree-leaf",
 					text: parseNoteName(linkBasename(spec.path)).title,
 				});
+				if (before) branch.insertBefore(leaf, before);
 				leaf.setAttr("title", "눌러서 오른쪽에서 근거 문단 펼치기");
 				leaf.addEventListener("click", () => {
 					const pane = rightPane();
 					const node = pane?.nodes.find((n) => n.spec.path === spec.path);
 					if (pane && node) this.setState(pane, node, "peek");
 				});
-			}
-			if (section.items.length > shown.length) {
-				branch.createDiv({
+			};
+			const shown = section.items.slice(0, OVERVIEW_LEAVES);
+			for (const spec of shown) addLeaf(spec, null);
+			const rest = section.items.slice(shown.length);
+			if (rest.length > 0) {
+				// 누르면 나머지를 그 자리에 모두 편다(한 번 펴면 그대로 둔다).
+				const more = branch.createEl("button", {
 					cls: "wr-map-tree-rest",
-					text: `+${section.items.length - shown.length}개 더`,
+					text: `+${rest.length}개 더`,
+				});
+				more.setAttr("title", "눌러서 나머지도 모두 보기");
+				more.addEventListener("click", () => {
+					for (const spec of rest) addLeaf(spec, more);
+					more.remove();
 				});
 			}
 		}
