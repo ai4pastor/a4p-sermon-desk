@@ -584,6 +584,10 @@ export const WR_STYLES = `
 	border-color: var(--wr-kind, var(--interactive-accent));
 	box-shadow: inset 0 0 0 1px var(--wr-kind, var(--interactive-accent));
 }
+/* 펼친 카드는 굵은 테두리가 종류 색을 맡는다 — 왼쪽 띠까지 있으면 줄이 두 겹으로 보인다 */
+.wr-card-expanded::before {
+	display: none;
+}
 /* 번호 + 제목 한 줄 — 번호는 테두리 있는 꼬리표로 제목과 분명히 가른다 */
 .wr-head {
 	display: flex;
