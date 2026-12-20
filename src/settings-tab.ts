@@ -39,6 +39,7 @@ import { FolderSuggest } from "./folder-suggest";
 import { FileSuggest } from "./file-suggest";
 import { hasTemplater, templaterTemplatesFolder } from "./idea-memo-create";
 import { confirmModal } from "./views/ConfirmModal";
+import { USAGES, USAGE_PRESETS, applyUsage, normalizeUsage } from "./usage";
 import {
 	embedLexiconKeys,
 	embedTagKeys,
@@ -89,7 +90,8 @@ const GROUP_META: Record<GroupId, GroupMeta> = {
 	internal: {
 		icon: "📝",
 		title: "내 메모",
-		desc: "직접 쓴 설교·묵상·메모. 결과 위쪽(2/3)에 나옵니다.",
+		// {notes}는 쓰임새의 낱말(설교 준비면 「설교·묵상」)로 바뀐다.
+		desc: "직접 쓴 {notes}·메모. 결과 위쪽(2/3)에 나옵니다.",
 	},
 	external: {
 		icon: "🔗",
@@ -174,6 +176,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		switch (this.tab) {
 			case "basic":
 				this.renderStatus(body);
+				this.renderUsage(body);
 				this.renderApiKey(body);
 				this.renderFolders(body);
 				break;
@@ -224,7 +227,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			say(
 				"todo",
 				"① 먼저 검색할 폴더를 추가하세요",
-				"아래 ‘📂 검색할 폴더’에 설교·묵상 폴더를 넣으면 다음 할 일이 여기에 나옵니다.",
+`아래 ‘📂 검색할 폴더’에 ${USAGE_PRESETS[s.usage].notes} 폴더를 넣으면 다음 할 일이 여기에 나옵니다.`,
 			);
 			return;
 		}
@@ -308,7 +311,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		if (warnings.length > 0) {
 			textEl.createDiv({
 				cls: "wr-status-detail",
-				text: `⚠️ ${warnings.join(" ")} 설교 준비에 쓰는 폴더만 남기고 [색인 업데이트]를 누르세요${isCompactAvailable() ? ". 그다음 ‘관리’ 탭의 [색인 압축]을 누르면 파일도 줄어듭니다." : "."}`,
+				text: `⚠️ ${warnings.join(" ")} ${USAGE_PRESETS[s.usage].purpose}에 쓰는 폴더만 남기고 [색인 업데이트]를 누르세요${isCompactAvailable() ? ". 그다음 ‘관리’ 탭의 [색인 압축]을 누르면 파일도 줄어듭니다." : "."}`,
 			});
 		}
 
@@ -321,6 +324,25 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				this.display();
 			});
 		if (recommend) btn.setCta();
+	}
+
+	/** 쓰임새 — 기본 테마 이름·채팅 역할·예시 질문·안내 문구를 고른다. 검색·색인은 그대로. */
+	private renderUsage(el: HTMLElement): void {
+		const s = this.plugin.settings;
+		new Setting(el)
+			.setName("🎯 쓰임새")
+			.setDesc(
+				"무엇에 쓰는지 고르면 테마 이름·채팅 예시·안내 문구가 그에 맞게 바뀝니다. 검색 결과와 색인은 달라지지 않고, 직접 고친 테마 이름·채팅 역할은 그대로 둡니다.",
+			)
+			.addDropdown((dd) => {
+				for (const u of USAGES) dd.addOption(u, USAGE_PRESETS[u].label);
+				dd.setValue(s.usage).onChange(async (v) => {
+					applyUsage(s, normalizeUsage(v));
+					await this.plugin.saveSettings();
+					this.plugin.refreshRecallViewsUI();
+					this.display();
+				});
+			});
 	}
 
 	private renderApiKey(el: HTMLElement): void {
@@ -388,7 +410,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		new Setting(el)
 			.setName("테마")
 			.setDesc(
-				`상황(설교·연구…)마다 폴더 점수를 따로 저장합니다. 아래 점수는 ‘${active.name}’ 테마의 값이고, 패널의 ‘테마’ 칩으로도 바꿉니다.`,
+				`상황(${USAGE_PRESETS[s.usage].themes.join("·")}…)마다 폴더 점수를 따로 저장합니다. 아래 점수는 ‘${active.name}’ 테마의 값이고, 패널의 ‘테마’ 칩으로도 바꿉니다.`,
 			)
 			.addDropdown((dd) => {
 				for (const p of s.profiles) dd.addOption(p.id, p.name);
@@ -487,7 +509,13 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		header.createSpan({ text: meta.icon, cls: "wr-group-icon" });
 		header.createSpan({ text: meta.title });
 
-		groupEl.createEl("p", { text: meta.desc, cls: "wr-group-desc" });
+		groupEl.createEl("p", {
+			text: meta.desc.replace(
+				"{notes}",
+				USAGE_PRESETS[this.plugin.settings.usage].notes,
+			),
+			cls: "wr-group-desc",
+		});
 
 		const list = groupEl.createDiv({ cls: "wr-cat-list" });
 		const folders = this.plugin.settings.folders.filter(
@@ -726,10 +754,14 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				"AI에게 알려 줄 역할입니다(“당신은 ○○입니다”). 테마마다 따로 저장되고, 비우면 기본 문구를 씁니다.",
 			)
 			.addText((t) => {
-				t.setPlaceholder(defaultChatRole(active.id))
+				t.setPlaceholder(
+					defaultChatRole(active.id, this.plugin.settings.usage),
+				)
 					.setValue(active.chatRole)
 					.onChange(async (v) => {
-						active.chatRole = v.trim() || defaultChatRole(active.id);
+						active.chatRole =
+							v.trim() ||
+							defaultChatRole(active.id, this.plugin.settings.usage);
 						await this.plugin.saveSettings();
 					});
 				t.inputEl.style.minWidth = "280px";
@@ -855,7 +887,9 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		let nameC: TextComponent;
 		new Setting(addEl)
 			.setName("＋ 새 어휘 사전")
-			.setDesc("이름을 적고 [추가]를 누르면 카드가 생깁니다. 예: 교리, 개념")
+			.setDesc(
+				`이름을 적고 [추가]를 누르면 카드가 생깁니다. 예: ${USAGE_PRESETS[this.plugin.settings.usage].lexiconNames}`,
+			)
 			.addText((t) => {
 				nameC = t;
 				t.setPlaceholder("사전 이름");
@@ -976,7 +1010,9 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			.setDesc("동의어를 만들 때 AI에게 알려 줄 분야입니다.")
 			.addText((t) =>
 				t
-					.setPlaceholder("한국 기독교 신학")
+					.setPlaceholder(
+						USAGE_PRESETS[this.plugin.settings.usage].lexiconDomain,
+					)
 					.setValue(lex.domain)
 					.onChange(async (v) => {
 						lex.domain = v.trim();
@@ -1361,6 +1397,19 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				btn.setButtonText("전체 재색인")
 					.setWarning()
 					.onClick(async () => {
+						// 실수로 눌러도 바로 돌지 않게 — 한 번 더 묻는다(임베딩을 전부 새로 만들어 비용이 든다).
+						const embeddings = dbNum(db, "SELECT COUNT(*) FROM embeddings");
+						const ok = await confirmModal(this.app, {
+							title: "전체 재색인을 시작할까요?",
+							body: `색인을 모두 지우고 처음부터 다시 만듭니다.${
+								this.plugin.settings.openaiApiKey.trim()
+									? ` 임베딩 ${count(embeddings)}개를 전부 새로 만들어 OpenAI API 비용이 듭니다.`
+									: ""
+							} 노트가 많으면 시간이 오래 걸립니다. 노트를 고친 뒤라면 ‘기본’ 탭의 [색인 업데이트]로 충분합니다.`,
+							confirmText: "전체 재색인",
+							warning: true,
+						});
+						if (!ok) return;
 						btn.setButtonText("전체 재색인 중…").setDisabled(true);
 						await this.plugin.runReindex(true);
 						this.display();

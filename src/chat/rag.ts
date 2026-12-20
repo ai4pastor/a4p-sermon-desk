@@ -1,4 +1,5 @@
 import type { HybridHit } from "../search/hybrid";
+import { USAGE_PRESETS } from "../usage";
 
 /** 채팅 한 턴. sources는 assistant 답변의 근거 청크(출처 칩 렌더용). */
 export interface ChatMessage {
@@ -33,7 +34,10 @@ export function maxContextCharsFor(topK: number): number {
  * 채팅 시스템 프롬프트 — role은 활성 테마 프로파일의 chatRole(예: "한국 개신교 목회자의 설교 준비를 돕는 조수").
  * 규칙 문장은 역할 중립("사용자가 바로 활용").
  */
-export function chatSystemPrompt(role: string): string {
+export function chatSystemPrompt(
+	role: string,
+	quoteRule: string = USAGE_PRESETS.sermon.quoteRule,
+): string {
 	return `당신은 ${role.trim() || "사용자의 노트 조사를 돕는 조수"}입니다.
 사용자의 질문 아래에 [노트 자료]로 사용자의 옵시디언 노트에서 검색된 발췌문이 번호와 함께 제공됩니다.
 
@@ -43,7 +47,7 @@ export function chatSystemPrompt(role: string): string {
 - 자료에 없는 내용은 "노트에서 찾지 못했습니다"라고 밝히세요. 일반 지식으로 보충할 때는 그것이 노트 밖의 내용임을 분명히 표시하세요.
 - 사용자가 바로 활용할 수 있도록 간결하게, 요점·개요 중심으로 답하세요.
 - 답변이 여러 부분으로 나뉠 때는 마크다운 소제목(### 제목)으로 구분하고, 세부 항목은 목록(-)으로 정리하세요.
-- 성경 인용과 용어는 자료에 쓰인 표기를 따르세요.`;
+- ${quoteRule}`;
 }
 
 /** 노트당 최대 maxPerNote개 청크만 남긴다 (점수순 유지). */
@@ -153,9 +157,10 @@ export function buildChatMessages(
 	question: string,
 	contextBlock: string,
 	role: string,
+	quoteRule?: string,
 ): ApiMessage[] {
 	const msgs: ApiMessage[] = [
-		{ role: "system", content: chatSystemPrompt(role) },
+		{ role: "system", content: chatSystemPrompt(role, quoteRule) },
 	];
 	for (const m of trimHistory(history, CHAT_MAX_HISTORY_TURNS)) {
 		msgs.push({ role: m.role, content: m.content });
