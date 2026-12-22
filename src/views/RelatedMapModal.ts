@@ -16,6 +16,7 @@ import {
 } from "obsidian";
 import { pickAnchor } from "../anchor";
 import {
+	fragmentOutline,
 	linkBasename,
 	pickPreviewBlock,
 	type RelatedGroup,
@@ -105,6 +106,10 @@ export class RelatedMapModal extends Modal {
 	private panesEl: HTMLElement | null = null;
 	private closed = false;
 	private renderComponent = new Component();
+	/** 한눈에 보기의 잎(노트 경로 → 단추들) — 오른쪽에서 펼친 노트를 표시한다. */
+	private overviewLeaves = new Map<string, HTMLElement[]>();
+	/** 「+N개 더」 안에 접혀 있는 노트 경로 → 그 가지를 펴는 함수. */
+	private overviewExpand = new Map<string, () => void>();
 
 	constructor(
 		host: RelatedMapHost,
@@ -407,6 +412,8 @@ export class RelatedMapModal extends Modal {
 	private buildOverview(parent: HTMLElement): void {
 		const related = this.stack[1];
 		if (!related || frameCount(related) === 0) return;
+		this.overviewLeaves.clear();
+		this.overviewExpand.clear();
 		const wrap = parent.createDiv({ cls: "wr-map-tree" });
 		wrap.createDiv({ cls: "wr-map-tree-title", text: "한눈에 보기" });
 		const rightPane = (): PaneView | undefined => this.panes.get(related.id);
@@ -433,6 +440,10 @@ export class RelatedMapModal extends Modal {
 					text: parseNoteName(linkBasename(spec.path)).title,
 				});
 				if (before) branch.insertBefore(leaf, before);
+				this.overviewLeaves.set(spec.path, [
+					...(this.overviewLeaves.get(spec.path) ?? []),
+					leaf,
+				]);
 				leaf.setAttr("title", "눌러서 오른쪽에서 근거 문단 펼치기");
 				leaf.addEventListener("click", () => {
 					const pane = rightPane();
@@ -450,11 +461,35 @@ export class RelatedMapModal extends Modal {
 					text: `+${rest.length}개 더`,
 				});
 				more.setAttr("title", "눌러서 나머지도 모두 보기");
-				more.addEventListener("click", () => {
-					for (const spec of rest) addLeaf(spec, more);
+				const expand = (): void => {
+					if (!more.isConnected) return;
+					for (const spec of rest) {
+						this.overviewExpand.delete(spec.path);
+						addLeaf(spec, more);
+					}
 					more.remove();
-				});
+					this.syncOverview();
+				};
+				for (const spec of rest) this.overviewExpand.set(spec.path, expand);
+				more.addEventListener("click", expand);
 			}
+		}
+	}
+
+	/**
+	 * 한눈에 보기에서 「지금 오른쪽에 펼쳐진 노트」를 표시한다 — 잎을 눌렀을 때도, 오른쪽 카드를 직접
+	 * 눌러 펼쳤을 때도. 접으면 꺼지고, 「+N개 더」 안에 있던 노트면 그 가지를 펴서 보이게 한다.
+	 */
+	private syncOverview(): void {
+		const related = this.stack[1];
+		const pane = related ? this.panes.get(related.id) : undefined;
+		const open =
+			pane?.nodes.find((n) => n.state !== "closed")?.spec.path ?? null;
+		if (open && !this.overviewLeaves.has(open)) {
+			this.overviewExpand.get(open)?.();
+		}
+		for (const [path, leaves] of this.overviewLeaves) {
+			for (const leaf of leaves) leaf.toggleClass("is-active", path === open);
 		}
 	}
 
@@ -560,6 +595,7 @@ export class RelatedMapModal extends Modal {
 		setIcon(node.chevEl, state === "closed" ? "chevron-right" : "chevron-down");
 		node.bodyEl.empty();
 		node.bodyEl.toggleClass("wr-hidden", state === "closed");
+		this.syncOverview();
 		if (state === "closed") return;
 
 		// 얇은 도구 줄 — 왼쪽은 다음 단계(전체 보기·접기), 오른쪽은 작은 단추. 본문이 바로 보이게.
@@ -608,7 +644,11 @@ export class RelatedMapModal extends Modal {
 		const text =
 			node.state === "full"
 				? content
-				: (spec.peekText ?? pickPreviewBlock(content, spec.terms));
+				: (spec.peekText ??
+					(spec.originName
+						? fragmentOutline(content, spec.originName)
+						: null) ??
+					pickPreviewBlock(content, spec.terms));
 		const temp = document.createElement("div");
 		try {
 			await MarkdownRenderer.render(

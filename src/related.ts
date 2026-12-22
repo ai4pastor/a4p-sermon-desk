@@ -56,6 +56,37 @@ export function linkBasename(key: string): string {
 	return (name.endsWith(".md") ? name.slice(0, -3) : name).normalize("NFC");
 }
 
+/**
+ * 위키링크 하나로만 된 머리글(`[[이름]]` · `[[폴더/이름#소제목|별칭]]`)이 가리키는 노트 이름. 아니면 null.
+ * 설교 원고는 조각을 `## [[조각 이름]]` 머리글 아래에 글자 그대로 품는다 — 그 표시를 읽는다.
+ */
+export function headingLinkTarget(heading: string | null): string | null {
+	const m = /^\s*\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]\s*$/.exec(
+		heading ?? "",
+	);
+	return m ? linkBasename(m[1].trim()) || null : null;
+}
+
+/**
+ * 원고가 기준 조각을 `## [[조각]]` 머리글로 품고 있으면(그 아래 문단이 조각과 같은 글이다)
+ * 그 문단 대신 보여 줄 조각 목차 — 지금 조각에 표시. 그런 머리글이 없으면 null.
+ */
+export function fragmentOutline(
+	markdown: string,
+	fragmentName: string,
+): string | null {
+	const heads = [...markdown.matchAll(/^#{1,6}[ \t]+(\[\[[^\]\n]+\]\])[ \t]*$/gm)].map(
+		(m) => m[1],
+	);
+	const me = fragmentName.normalize("NFC");
+	const isMe = (h: string): boolean => headingLinkTarget(h) === me;
+	if (!heads.some(isMe)) return null;
+	const lines = heads.map((h) =>
+		isMe(h) ? `- **${h}** ← 지금 보는 조각` : `- ${h}`,
+	);
+	return `이 노트에 든 조각 ${heads.length}개\n\n${lines.join("\n")}`;
+}
+
 function folderOf(path: string): string {
 	const slash = path.lastIndexOf("/");
 	return slash >= 0 ? path.slice(0, slash) : "";

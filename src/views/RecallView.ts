@@ -33,7 +33,7 @@ import { stripTagPrefix } from "../markdown-text";
 import { paragraphAround } from "../paragraph";
 import { preloadMorpheme, tokenize } from "../morpheme";
 import { hybridSearch, HybridHit } from "../search/hybrid";
-import { dedupeHits } from "../search/dedupe";
+import { dedupeHits, foldFragmentCopies } from "../search/dedupe";
 import {
 	extractQueryKeysWithSynonyms,
 	buildSynonymTokenIndex,
@@ -983,7 +983,11 @@ export class RecallView extends ItemView {
 			resolveWeight,
 		});
 		const ms = performance.now() - t0;
-		const filtered = rawHits.filter((h) => h.notePath !== file.path);
+		// 원고 속 조각 복사 문단을 조각 하나로 합친 뒤 지금 노트를 뺀다 —
+		// 지금 노트가 조각이면 원고의 같은 문단도 함께 빠진다.
+		const filtered = foldFragmentCopies(rawHits).filter(
+			(h) => h.notePath !== file.path,
+		);
 		const deduped = dedupeHits(filtered).slice(0, topN);
 		if (gen !== this.refreshGen) return;
 		if (__DEV__) {
@@ -1538,7 +1542,11 @@ export class RecallView extends ItemView {
 				topN: topK * 3,
 				resolveWeight: makeWeightResolver(this.host.settings),
 			});
-			const hits = capPerNote(rawHits, MAX_CHUNKS_PER_NOTE).slice(
+			// 조각과 원고의 같은 문단이 근거 자리를 두 번 차지하지 않게 합친다.
+			const hits = capPerNote(
+				foldFragmentCopies(rawHits),
+				MAX_CHUNKS_PER_NOTE,
+			).slice(
 				0,
 				topK,
 			);

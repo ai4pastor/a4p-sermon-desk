@@ -29,6 +29,8 @@ export interface HybridHit {
 	trace?: HybridTrace;
 	/** dedupe 후 — 같은 노트에서 매칭된 청크 수(대표 포함). dedupeHits가 채운다. */
 	noteHitCount?: number;
+	/** 이 조각을 글자 그대로 품은 원고 — 원고 쪽 복사 문단은 결과에서 뺐다. foldFragmentCopies가 채운다. */
+	copiedIn?: { path: string; title: string }[];
 }
 
 export interface MatchedKey {

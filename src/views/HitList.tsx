@@ -341,8 +341,23 @@ function HitCard(props: {
 					</div>
 				) : null}
 				{/* 소제목 칩과 「+N 문단」 칩은 한 줄에 나란히 */}
-				{hit.heading || (hit.noteHitCount ?? 1) > 1 ? (
+				{hit.heading ||
+				(hit.noteHitCount ?? 1) > 1 ||
+				hit.copiedIn?.length ? (
 					<div class="wr-subhead">
+						{hit.copiedIn?.length ? (
+							<span
+								class="wr-origin-chip"
+								title={`이 조각이 들어 있는 설교 원고: ${hit.copiedIn
+									.map((s) => s.title)
+									.join(", ")} — 원고의 같은 문단은 따로 보여 주지 않습니다`}
+							>
+								원고 · {parseNoteName(hit.copiedIn[0].title).title}
+								{hit.copiedIn.length > 1
+									? ` 외 ${hit.copiedIn.length - 1}`
+									: ""}
+							</span>
+						) : null}
 						{hit.heading ? (
 							<div class="wr-heading">
 								{stripInlineMarkdown(hit.heading)}

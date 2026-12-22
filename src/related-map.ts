@@ -12,6 +12,11 @@ export interface MapNodeSpec {
 	peekText: string | null;
 	/** 카드에 보일 근거 칩. */
 	shared: string[];
+	/**
+	 * 링크한 노트일 때 기준 노트 이름 — 이 노트가 기준 노트를 `## [[이름]]`으로 품은 원고면
+	 * 미리보기에 같은 문단 대신 조각 목차를 보여 준다.
+	 */
+	originName?: string;
 }
 
 export interface MapSection {
@@ -52,6 +57,7 @@ export function relatedFrame(
 				terms: g.kind === "source" ? [originName] : it.shared,
 				peekText: null,
 				shared: it.shared,
+				...(g.kind === "source" ? { originName } : {}),
 			})),
 		})),
 	};

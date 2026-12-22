@@ -1445,6 +1445,14 @@ export const WR_STYLES = `
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
+/* 오른쪽에서 지금 펼쳐진 노트 — 가지 색으로 칠하고 굵게 */
+.wr-map .wr-map-tree-leaf.is-active,
+.wr-map .wr-map-tree-leaf.is-active:hover {
+	border-left: 3px solid var(--wr-rel-color);
+	background: rgba(var(--wr-rel-rgb), 0.2);
+	color: var(--text-normal);
+	font-weight: 700;
+}
 .wr-map .wr-map-tree-rest {
 	display: block;
 	height: auto;
@@ -1749,6 +1757,24 @@ export const WR_STYLES = `
 }
 .wr-chat-source-insert:hover {
 	color: var(--text-accent);
+}
+/* 이 조각이 들어 있는 원고 — 원고의 같은 문단을 합쳤다는 표시 */
+.wr-origin-chip {
+	display: inline-flex;
+	align-items: center;
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 100%;
+	padding: 0 6px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 8px;
+	font-size: 10px;
+	line-height: 1.6;
+	color: var(--text-muted);
+	background: transparent;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .wr-sibling-chip {
 	display: inline-flex;
