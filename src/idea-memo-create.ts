@@ -51,6 +51,42 @@ export function templaterTemplatesFolder(app: App): string {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Templater가 새 파일을 확인하는 시점(생성 300ms 뒤)을 넉넉히 넘기는 시간. */
+const TEMPLATER_HOLD_MS = 800;
+
+/**
+ * Templater의 「새 파일이 만들어질 때 실행」이 메모 본문을 훑지 않게 한다.
+ * 그 기능은 만든 지 300ms 뒤 노트 전체에서 `<% %>`를 찾아 실행하는데, 메모 본문은 사용자가 고른
+ * 남의 글(인용)이라 그 안의 명령이 실행되면 안 된다. Templater는 자기가 처리 중인 경로
+ * (`files_with_pending_templates`)는 건너뛰므로, 그 시점이 지날 때까지 이 경로를 넣어 둔다.
+ * 우리 템플릿 실행이 일찍 끝나며 경로를 빼 갈 수 있어 짧은 간격으로 다시 넣는다.
+ * Templater가 없거나 내부 구조가 다르면 아무것도 하지 않는다.
+ */
+function holdTemplaterOffNewFile(app: App, path: string): void {
+	const pending = (
+		templaterPlugin(app)?.templater as
+			| { files_with_pending_templates?: Partial<Set<string>> }
+			| undefined
+	)?.files_with_pending_templates;
+	if (
+		typeof pending?.add !== "function" ||
+		typeof pending.delete !== "function"
+	) {
+		return;
+	}
+	const set = pending as Set<string>;
+	set.add(path);
+	const until = Date.now() + TEMPLATER_HOLD_MS;
+	const id = window.setInterval(() => {
+		if (Date.now() < until) {
+			set.add(path);
+			return;
+		}
+		window.clearInterval(id);
+		set.delete(path);
+	}, 50);
+}
+
 /** openFile 직후 새 노트가 활성 에디터가 될 때까지 잠깐 기다린다(레이스 방지). */
 async function waitForActiveEditor(
 	app: App,
@@ -124,6 +160,7 @@ export async function createIdeaMemo(
 		new Notice("A4P Sermon Desk: 원본을 알 수 없어 출처 링크 없이 생성합니다");
 	}
 
+	holdTemplaterOffNewFile(app, path);
 	let file: TFile;
 	try {
 		file = await app.vault.create(
@@ -148,6 +185,15 @@ export async function createIdeaMemo(
 	await leaf.openFile(file, { active: true, state: { mode: "source" } });
 	new Notice(`A4P Sermon Desk: 아이디어 메모 생성 — ${file.basename}`);
 
+	// 커서를 본문 끝(## 내 생각 아래 빈 줄)에 — 바로 생각을 적을 수 있고,
+	// 템플릿을 실행할 때는 그 출력이 콜아웃을 쪼개지 않는다.
+	const view = await waitForActiveEditor(app, file);
+	if (view) {
+		const ed = view.editor;
+		const last = ed.lastLine();
+		ed.setCursor({ line: last, ch: ed.getLine(last).length });
+	}
+
 	const templatePath = settings.ideaMemoTemplate.trim();
 	if (!templatePath) return;
 	const templater = getTemplater(app);
@@ -162,17 +208,12 @@ export async function createIdeaMemo(
 		);
 		return;
 	}
-	const view = await waitForActiveEditor(app, file);
 	if (!view) {
 		new Notice(
 			"A4P Sermon Desk: 에디터가 준비되지 않아 템플릿을 건너뜁니다 — 메모에서 템플릿 단축키를 직접 누르세요",
 		);
 		return;
 	}
-	// 커서를 본문 끝(## 내 생각 아래 빈 줄)에 두어 템플릿 출력이 콜아웃을 쪼개지 않게 한다.
-	const ed = view.editor;
-	const last = ed.lastLine();
-	ed.setCursor({ line: last, ch: ed.getLine(last).length });
 	try {
 		await templater.append_template_to_active_file(template);
 	} catch (e) {
