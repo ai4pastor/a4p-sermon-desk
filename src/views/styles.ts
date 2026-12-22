@@ -916,21 +916,28 @@ export const WR_STYLES = `
 	justify-content: space-between;
 	gap: 8px;
 }
+/* 지도로 보기 — 이어진 노트의 주된 다음 동작이라 강조색 채움 + 아이콘으로 눈에 띄게(밝은·어두운 테마 모두 대비가 난다) */
 .wr-root .wr-related-map {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 	height: auto;
-	padding: 1px 8px;
-	border: 1px solid var(--background-modifier-border-hover);
+	padding: 3px 10px;
+	border: 1px solid var(--interactive-accent);
 	border-radius: 999px;
 	box-shadow: none;
-	background: var(--background-primary);
-	color: var(--text-muted);
-	font-size: 11px;
-	font-weight: 500;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: 12px;
+	font-weight: 700;
+	white-space: nowrap;
 	cursor: pointer;
+	transition: opacity 0.12s ease;
 }
 .wr-root .wr-related-map:hover {
-	color: var(--text-accent);
-	border-color: var(--interactive-accent);
+	background: var(--interactive-accent-hover, var(--interactive-accent));
+	color: var(--text-on-accent);
+	opacity: 0.9;
 }
 /* ── 이어진 노트 지도(모달): 두 칸 드릴다운 — 왼쪽 맥락 · 오른쪽 이어진 노트 ── */
 .modal.wr-map {

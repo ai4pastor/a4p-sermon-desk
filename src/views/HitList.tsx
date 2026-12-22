@@ -557,6 +557,7 @@ function RelatedPanel(props: {
 					title="이어진 노트 전체를 한 화면에 펼쳐 타고 들어가며 봅니다"
 					onClick={() => props.onOpen?.(null)}
 				>
+					<LucideIcon name="git-fork" cls="wr-btn-icon" />
 					지도로 보기
 				</button>
 			</div>
