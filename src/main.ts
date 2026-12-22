@@ -184,8 +184,28 @@ export default class WeightedRecallPlugin extends Plugin {
 			},
 		});
 
+		// 검색 없이, 지금 열려 있는 노트를 기준으로 이어진 노트 지도를 연다 — 단축키를 붙여 쓰기 좋은 명령.
+		this.addCommand({
+			id: "open-related-map",
+			name: "지금 노트의 이어진 노트 지도 열기",
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (!checking) void this.openMapForFile(file);
+				return true;
+			},
+		});
+
 		this.addRibbonIcon("search", "설교 준비 데스크 열기", () => {
 			void this.openRecallView(true);
+		});
+		this.addRibbonIcon("git-fork", "지금 노트의 이어진 노트 지도", () => {
+			const file = this.app.workspace.getActiveFile();
+			if (!file || file.extension !== "md") {
+				new Notice("A4P Sermon Desk: 노트를 먼저 열어 주세요");
+				return;
+			}
+			void this.openMapForFile(file);
 		});
 
 		this.registerEvent(
@@ -203,6 +223,16 @@ export default class WeightedRecallPlugin extends Plugin {
 					);
 				}
 				if (!file) return;
+				if (file.extension === "md") {
+					menu.addItem((item) =>
+						item
+							.setTitle("이 노트의 이어진 노트 지도 열기")
+							.setIcon("git-fork")
+							.onClick(() => {
+								void this.openMapForFile(file);
+							}),
+					);
+				}
 				// 메뉴 빌드 시점에 쿼리를 캡처 — 뷰를 여는 동안 active leaf가
 				// 바뀌어도 검색 쿼리가 흔들리지 않는다. 선택이 짧으면 커서 문단.
 				const q = queryFromEditor(editor);
@@ -512,6 +542,19 @@ export default class WeightedRecallPlugin extends Plugin {
 	}
 
 	/** 오른쪽 패널의 RecallView를 찾거나 생성해 드러낸다. */
+	/**
+	 * 이 노트를 기준으로 이어진 노트 지도를 연다. 패널이 이미 떠 있으면 사이드바를 건드리지 않고
+	 * 그 패널의 기능만 빌려 쓰고, 없으면 패널을 연다(지도의 노트 열기·링크 삽입이 패널을 거친다).
+	 */
+	private async openMapForFile(file: TFile): Promise<void> {
+		const open = this.app.workspace
+			.getLeavesOfType(RECALL_VIEW_TYPE)
+			.map((l) => l.view)
+			.find((v): v is RecallView => v instanceof RecallView);
+		const view = open ?? (await this.openRecallView(false));
+		view?.openMapForNote(file);
+	}
+
 	private async openRecallView(focus: boolean): Promise<RecallView | null> {
 		const { workspace } = this.app;
 		let leaf = workspace.getLeavesOfType(RECALL_VIEW_TYPE)[0];

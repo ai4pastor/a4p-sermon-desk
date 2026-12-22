@@ -61,6 +61,7 @@ import { USAGE_PRESETS } from "../usage";
 import { AnswerPopupModal } from "./AnswerPopupModal";
 import { NotePopupModal } from "./NotePopupModal";
 import { RelatedMapModal } from "./RelatedMapModal";
+import type { MapNodeSpec } from "../related-map";
 import {
 	MAX_CHUNKS_PER_NOTE,
 	buildContext,
@@ -1632,6 +1633,34 @@ export class RecallView extends ItemView {
 		focusPath: string | null,
 		queryTerms: string[],
 	): void {
+		this.showRelatedMap(
+			{
+				path: hit.notePath,
+				terms: queryTerms,
+				peekText: stripTagPrefix(hit.fullText),
+				shared: [],
+			},
+			focusPath,
+		);
+	}
+
+	/**
+	 * 검색을 거치지 않고, 열려 있는 노트를 기준으로 이어진 노트 지도를 연다
+	 * (명령 · 우클릭 메뉴 · 리본 아이콘). 근거 검색어가 없으니 미리보기는 노트의 첫 문단.
+	 */
+	openMapForNote(file: TFile): void {
+		this.showRelatedMap(
+			{ path: file.path, terms: [], peekText: null, shared: [] },
+			null,
+			"지금 노트",
+		);
+	}
+
+	private showRelatedMap(
+		center: MapNodeSpec,
+		focusPath: string | null,
+		rootLabel?: string,
+	): void {
 		new RelatedMapModal(
 			{
 				app: this.app,
@@ -1646,13 +1675,9 @@ export class RecallView extends ItemView {
 					void this.host.saveSettings();
 				},
 			},
-			{
-				path: hit.notePath,
-				terms: queryTerms,
-				peekText: stripTagPrefix(hit.fullText),
-				shared: [],
-			},
+			center,
 			focusPath,
+			rootLabel,
 		).open();
 	}
 

@@ -111,15 +111,20 @@ export class RelatedMapModal extends Modal {
 	/** 「+N개 더」 안에 접혀 있는 노트 경로 → 그 가지를 펴는 함수. */
 	private overviewExpand = new Map<string, () => void>();
 
+	/** 왼쪽 칸(뿌리)의 이름표 — 검색 결과에서 열면 「검색 결과 노트」, 열려 있는 노트에서 열면 「지금 노트」. */
+	private rootLabel: string;
+
 	constructor(
 		host: RelatedMapHost,
 		center: MapNodeSpec,
 		focusPath: string | null = null,
+		rootLabel = "검색 결과 노트",
 	) {
 		super(host.app);
 		this.host = host;
 		this.center = center;
 		this.focusPath = focusPath;
+		this.rootLabel = rootLabel;
 	}
 
 	onOpen(): void {
@@ -355,7 +360,7 @@ export class RelatedMapModal extends Modal {
 		this.panes.set(frame.id, pane);
 
 		if (frame.originPath === null) {
-			el.createDiv({ cls: "wr-map-caption", text: "검색 결과 노트" });
+			el.createDiv({ cls: "wr-map-caption", text: this.rootLabel });
 		} else {
 			const strip = el.createDiv({ cls: "wr-map-strip" });
 			const badge = strip.createSpan({ cls: "wr-map-badge" });
