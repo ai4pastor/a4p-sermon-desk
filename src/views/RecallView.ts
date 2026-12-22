@@ -57,7 +57,6 @@ import {
 } from "../embedder/openai";
 import { renderHitList, unmountHitList } from "./HitList";
 import { renderChatPanel, unmountChatPanel } from "./ChatPanel";
-import { USAGE_PRESETS } from "../usage";
 import { AnswerPopupModal } from "./AnswerPopupModal";
 import { NotePopupModal } from "./NotePopupModal";
 import { RelatedMapModal } from "./RelatedMapModal";
@@ -513,7 +512,7 @@ export class RecallView extends ItemView {
 		this.updateAnalysisUI();
 		// 카드 버튼 라벨(링크 삽입 ⇄ 콜아웃 삽입)·분석 표시 갱신 — 렌더 상태가 없으면 no-op.
 		this.doRender();
-		// 채팅 화면이 떠 있으면 함께(쓰임새의 예시 질문·출처 삽입 방식).
+		// 채팅 화면이 떠 있으면 함께(출처 삽입 방식 표시).
 		if (this.viewMode === "chat") this.renderChat();
 	}
 
@@ -1482,8 +1481,6 @@ export class RecallView extends ItemView {
 			onOpenSourcePopup: openSourcePopup,
 			showAnalysis: this.host.settings.showAnalysis,
 			insertMode: this.host.settings.insertMode,
-			exampleQuestions:
-				USAGE_PRESETS[this.host.settings.usage].examples,
 			onInsertSource: (h, alt) => this.insertLink(h, alt),
 		});
 	}
@@ -1565,7 +1562,6 @@ export class RecallView extends ItemView {
 				text,
 				ctx.block,
 				getActiveProfile(this.host.settings).chatRole,
-				USAGE_PRESETS[this.host.settings.usage].quoteRule,
 			);
 			const answer = await chatComplete(
 				messages,

@@ -1,5 +1,4 @@
 import { normalizeTag } from "./search/tag-normalize";
-import { USAGE_PRESETS, normalizeUsage, type Usage } from "./usage";
 
 export type GroupId = "internal" | "external";
 
@@ -92,23 +91,22 @@ export interface Lexicon {
 	synonyms: Record<string, string[]>;
 }
 
-export const DEFAULT_CHAT_ROLE_SERMON = USAGE_PRESETS.sermon.chatRoles[0];
-export const DEFAULT_CHAT_ROLE_RESEARCH = USAGE_PRESETS.sermon.chatRoles[1];
+export const DEFAULT_CHAT_ROLE_SERMON =
+	"한국 개신교 목회자의 설교 준비를 돕는 조수";
+export const DEFAULT_CHAT_ROLE_RESEARCH =
+	"목회자의 연구·논문·강의 준비를 돕는 조수";
 /** v3 이하 교리 설정을 이관할 때 쓰는 고정 렉시콘 id — 백필이 반복돼도 결정적. */
 export const LEGACY_DOCTRINE_LEXICON_ID = "doctrine";
 
-/** 프로파일 id별 기본 채팅 역할 — 쓰임새의 둘째 기본 테마(id research)만 둘째 역할. */
-export function defaultChatRole(
-	profileId: string,
-	usage: Usage = "sermon",
-): string {
-	return USAGE_PRESETS[usage].chatRoles[profileId === "research" ? 1 : 0];
+/** 프로파일 id별 기본 채팅 역할 — 백필 '연구'(id research)만 연구 조수. */
+export function defaultChatRole(profileId: string): string {
+	return profileId === "research"
+		? DEFAULT_CHAT_ROLE_RESEARCH
+		: DEFAULT_CHAT_ROLE_SERMON;
 }
 
 export interface WeightedRecallSettings {
 	settingsVersion: number;
-	/** 쓰임새 — 기본 테마 이름·채팅 역할·예시 질문·안내 문구를 고른다. 검색·색인과 무관. */
-	usage: Usage;
 	folders: FolderEntry[];
 	/** 테마 프로파일 목록. normalizeSettings가 최소 1개를 보장. */
 	profiles: WeightProfile[];
@@ -195,9 +193,8 @@ function clampThreshold(v: unknown): number {
 export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	settingsVersion: SETTINGS_VERSION,
 	// 폴더는 볼트마다 다르므로 기본값은 비워 둔다. 사용자가 설정 탭에서 직접 추가한다.
-	usage: "sermon",
 	folders: [],
-	// 비워 두면 normalizeSettings가 쓰임새의 기본 프로파일 두 개(설교 준비면 "설교"+"연구")를 백필한다.
+	// 비워 두면 normalizeSettings가 "설교"+"연구" 기본 프로파일을 백필한다.
 	profiles: [],
 	activeProfileId: "",
 	excludedFolders: [".trash/"],
@@ -362,7 +359,6 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 
 	return {
 		settingsVersion: SETTINGS_VERSION,
-		usage: "sermon",
 		folders,
 		profiles: [],
 		activeProfileId: "",
@@ -413,7 +409,6 @@ export function migrateLegacySettings(
 
 	return {
 		settingsVersion: SETTINGS_VERSION,
-		usage: "sermon",
 		folders,
 		profiles: [],
 		activeProfileId: "",
@@ -497,7 +492,6 @@ export function normalizeSettings(
 	const lexiconIdSet = new Set(lexicons.map((l) => l.id));
 	const allLexiconIds = lexicons.map((l) => l.id);
 
-	const usage = normalizeUsage(settings.usage);
 	const rawProfiles: unknown[] = Array.isArray(settings.profiles)
 		? settings.profiles
 		: [];
@@ -534,7 +528,7 @@ export function normalizeSettings(
 		const chatRole =
 			typeof p.chatRole === "string" && p.chatRole.trim()
 				? p.chatRole.trim()
-				: defaultChatRole(p.id, usage);
+				: defaultChatRole(p.id);
 		profiles.push({ id: p.id, name, weights, lexiconIds, chatRole });
 	}
 	if (profiles.length === 0) {
@@ -543,17 +537,17 @@ export function normalizeSettings(
 		// 고정 id — 백필이 반복 실행돼도 결정적이도록.
 		profiles.push({
 			id: "default",
-			name: USAGE_PRESETS[usage].themes[0],
+			name: "설교",
 			weights: { ...base },
 			lexiconIds: [...allLexiconIds],
-			chatRole: defaultChatRole("default", usage),
+			chatRole: defaultChatRole("default"),
 		});
 		profiles.push({
 			id: "research",
-			name: USAGE_PRESETS[usage].themes[1],
+			name: "연구",
 			weights: { ...base },
 			lexiconIds: [...allLexiconIds],
-			chatRole: defaultChatRole("research", usage),
+			chatRole: defaultChatRole("research"),
 		});
 	}
 	const activeProfileId = profiles.some(
@@ -564,7 +558,6 @@ export function normalizeSettings(
 
 	const result: WeightedRecallSettings = {
 		settingsVersion: SETTINGS_VERSION,
-		usage,
 		folders,
 		profiles,
 		activeProfileId,
