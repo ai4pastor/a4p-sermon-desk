@@ -8,6 +8,7 @@ import {
 	TFile,
 	TFolder,
 	normalizePath,
+	setIcon,
 } from "obsidian";
 import type WeightedRecallPlugin from "./main";
 import {
@@ -28,6 +29,7 @@ import {
 	foldersFingerprint,
 	lexiconIndexFingerprint,
 	getActiveProfile,
+	type WeightProfile,
 	makeProfileId,
 	makeLexiconId,
 	defaultChatRole,
@@ -131,6 +133,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	private shown = false;
 	/** 지금 보고 있는 탭 — 다시 그려도 같은 탭에 머문다. */
 	private tab: TabId = "basic";
+	/** 「＋ 새 테마」를 눌러 새 테마 이름을 적는 중인가. */
+	private addingProfile = false;
 
 	constructor(app: App, plugin: WeightedRecallPlugin) {
 		super(app, plugin);
@@ -374,7 +378,11 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		this.renderExcludedFolders(el);
 	}
 
-	/** 테마 — 전환·추가(복제)·이름 변경·삭제. 어휘 사전 연결은 사전 카드, 채팅 역할은 ‘기능’ 탭에 있다. */
+	/**
+	 * 테마 — 칩으로 고르고(패널의 테마 칩과 같은 모양), 고른 테마의 이름·삭제는 바로 아래 한 줄에서.
+	 * [＋ 새 테마]를 누르면 그 줄이 「새 테마 만들기」로 바뀐다.
+	 * 어휘 사전 연결은 사전 카드, 채팅 역할은 ‘기능’ 탭에 있다.
+	 */
 	private renderProfiles(el: HTMLElement): void {
 		const s = this.plugin.settings;
 		const active = getActiveProfile(s);
@@ -385,96 +393,162 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			this.display();
 		};
 
-		new Setting(el)
+		const pick = new Setting(el)
 			.setName("테마")
 			.setDesc(
-				`상황(설교·연구…)마다 폴더 점수를 따로 저장합니다. 아래 점수는 ‘${active.name}’ 테마의 값이고, 패널의 ‘테마’ 칩으로도 바꿉니다.`,
-			)
-			.addDropdown((dd) => {
-				for (const p of s.profiles) dd.addOption(p.id, p.name);
-				dd.setValue(active.id).onChange(async (v) => {
-					s.activeProfileId = v;
-					await refreshAfterChange();
+				"상황(설교·연구…)마다 폴더 점수를 따로 저장합니다. 고른 테마의 점수가 아래에 나오고, 패널의 ‘테마’ 칩으로도 바꿉니다.",
+			);
+		pick.settingEl.addClass("wr-theme-pick");
+		const chips = pick.infoEl.createDiv({ cls: "wr-theme-chips" });
+		for (const p of s.profiles) {
+			const on = p.id === active.id && !this.addingProfile;
+			const chip = chips.createEl("button", {
+				cls: `wr-theme-chip${on ? " is-active" : ""}`,
+			});
+			if (on) setIcon(chip.createSpan({ cls: "wr-theme-chip-icon" }), "check");
+			chip.createSpan({ text: p.name });
+			chip.title = on
+				? "지금 고른 테마 — 아래 점수가 이 테마의 값입니다"
+				: `‘${p.name}’ 테마로 바꿉니다`;
+			chip.addEventListener("click", async () => {
+				this.addingProfile = false;
+				s.activeProfileId = p.id;
+				await refreshAfterChange();
+			});
+		}
+		const addChip = chips.createEl("button", {
+			cls: `wr-theme-chip wr-theme-chip-add${this.addingProfile ? " is-active" : ""}`,
+		});
+		setIcon(addChip.createSpan({ cls: "wr-theme-chip-icon" }), "plus");
+		addChip.createSpan({ text: "새 테마" });
+		addChip.title = "새 테마를 만듭니다";
+		addChip.addEventListener("click", () => {
+			this.addingProfile = !this.addingProfile;
+			this.display();
+		});
+
+		if (this.addingProfile) {
+			this.renderProfileCreate(el, active, refreshAfterChange);
+			return;
+		}
+
+		// 고른 테마 한 줄 — 이름 칸에 지금 이름이 들어 있어, 무엇을 고치는지 보인다.
+		let nameComp: TextComponent;
+		let renameBtn: ButtonComponent;
+		const rename = async (): Promise<void> => {
+			const name = nameComp.getValue().trim();
+			if (!name || name === active.name) return;
+			if (s.profiles.some((p) => p.name === name && p.id !== active.id)) {
+				new Notice("같은 이름의 테마가 이미 있습니다.");
+				return;
+			}
+			const before = active.name;
+			active.name = name;
+			new Notice(`테마 이름을 ‘${before}’ → ‘${name}’(으)로 바꿨습니다.`);
+			await refreshAfterChange();
+		};
+		const edit = new Setting(el)
+			.setName(`‘${active.name}’ 테마 이름`)
+			.setDesc("고친 뒤 [이름 바꾸기]를 누르세요.")
+			.addText((text) => {
+				nameComp = text;
+				text.setValue(active.name).onChange((v) => {
+					const name = v.trim();
+					renameBtn.setDisabled(!name || name === active.name);
 				});
+				text.inputEl.addEventListener("keydown", (e) => {
+					if (e.key === "Enter") void rename();
+				});
+			})
+			.addButton((btn) => {
+				renameBtn = btn;
+				btn.setButtonText("이름 바꾸기")
+					.setTooltip(`‘${active.name}’ 테마의 이름을 왼쪽에 적은 이름으로 바꿉니다.`)
+					.setDisabled(true)
+					.onClick(() => void rename());
 			})
 			.addExtraButton((btn) => {
 				btn.setIcon("trash-2")
-					.setTooltip("지금 테마 삭제")
+					.setTooltip(`‘${active.name}’ 테마 삭제`)
 					.onClick(async () => {
 						if (s.profiles.length <= 1) {
 							new Notice("마지막 테마는 삭제할 수 없습니다.");
 							return;
 						}
-						const removed = getActiveProfile(s);
-						s.profiles = s.profiles.filter(
-							(p) => p.id !== removed.id,
-						);
+						const ok = await confirmModal(this.app, {
+							title: `‘${active.name}’ 테마를 삭제할까요?`,
+							body: "이 테마에 저장한 폴더 점수와 채팅 역할이 지워집니다. 폴더와 어휘 사전, 다른 테마는 그대로입니다. 이 동작은 되돌릴 수 없습니다.",
+							confirmText: "삭제",
+							warning: true,
+						});
+						if (!ok) return;
+						s.profiles = s.profiles.filter((p) => p.id !== active.id);
 						s.activeProfileId = s.profiles[0].id;
-						new Notice(`‘${removed.name}’ 테마를 삭제했습니다.`);
+						new Notice(`‘${active.name}’ 테마를 삭제했습니다.`);
 						await refreshAfterChange();
 					});
 			});
+		edit.settingEl.addClass("wr-theme-edit");
+	}
 
+	/** 「새 테마 만들기」 줄 — 지금 고른 테마의 점수를 복사해서 시작한다. */
+	private renderProfileCreate(
+		el: HTMLElement,
+		src: WeightProfile,
+		refreshAfterChange: () => Promise<void>,
+	): void {
+		const s = this.plugin.settings;
 		let nameComp: TextComponent;
-		new Setting(el)
-			.setName("테마 이름")
+		const create = async (): Promise<void> => {
+			const name = nameComp.getValue().trim();
+			if (!name) {
+				new Notice("새 테마 이름을 입력해주세요.");
+				return;
+			}
+			if (s.profiles.some((p) => p.name === name)) {
+				new Notice("같은 이름의 테마가 이미 있습니다.");
+				return;
+			}
+			const id = makeProfileId();
+			s.profiles.push({
+				id,
+				name,
+				weights: { ...src.weights },
+				lexiconIds: [...src.lexiconIds],
+				chatRole: src.chatRole,
+			});
+			s.activeProfileId = id; // 만든 테마를 바로 편집하도록 전환
+			this.addingProfile = false;
+			new Notice(
+				`‘${name}’ 테마를 만들었습니다 (‘${src.name}’ 점수 복사). 아래에서 점수를 조정하세요.`,
+			);
+			await refreshAfterChange();
+		};
+		const row = new Setting(el)
+			.setName("새 테마 만들기")
+			.setDesc(
+				`‘${src.name}’ 테마의 폴더 점수를 복사해서 시작합니다.`,
+			)
 			.addText((text) => {
 				nameComp = text;
-				text.setPlaceholder("새 이름 (예: 청소년부)");
-			})
-			.addButton((btn) => {
-				btn.setButtonText("새 테마로 추가")
-					.setTooltip("적은 이름으로 새 테마를 만듭니다. 지금 테마의 점수를 복사해서 시작합니다.")
-					.onClick(async () => {
-					const name = nameComp.getValue().trim();
-					if (!name) {
-						new Notice("테마 이름을 입력해주세요.");
-						return;
-					}
-					if (s.profiles.some((p) => p.name === name)) {
-						new Notice("같은 이름의 테마가 이미 있습니다.");
-						return;
-					}
-					const src = getActiveProfile(s);
-					const id = makeProfileId();
-					s.profiles.push({
-						id,
-						name,
-						weights: { ...src.weights },
-						lexiconIds: [...src.lexiconIds],
-						chatRole: src.chatRole,
-					});
-					s.activeProfileId = id; // 만든 테마를 바로 편집하도록 전환
-					nameComp.setValue("");
-					new Notice(
-						`‘${name}’ 테마를 만들었습니다 (‘${src.name}’ 점수 복사). 아래에서 점수를 조정하세요.`,
-					);
-					await refreshAfterChange();
+				text.setPlaceholder("새 테마 이름 (예: 청소년부)");
+				text.inputEl.addEventListener("keydown", (e) => {
+					if (e.key === "Enter") void create();
 				});
+				window.setTimeout(() => text.inputEl.focus(), 0);
 			})
 			.addButton((btn) => {
-				btn.setButtonText("이름 변경")
-					.setTooltip("지금 테마의 이름을 적은 이름으로 바꿉니다.")
-					.onClick(async () => {
-					const name = nameComp.getValue().trim();
-					if (!name) {
-						new Notice("바꿀 이름을 입력해주세요.");
-						return;
-					}
-					const cur = getActiveProfile(s);
-					if (
-						s.profiles.some(
-							(p) => p.name === name && p.id !== cur.id,
-						)
-					) {
-						new Notice("같은 이름의 테마가 이미 있습니다.");
-						return;
-					}
-					cur.name = name;
-					nameComp.setValue("");
-					await refreshAfterChange();
+				btn.setButtonText("만들기")
+					.setCta()
+					.onClick(() => void create());
+			})
+			.addButton((btn) => {
+				btn.setButtonText("취소").onClick(() => {
+					this.addingProfile = false;
+					this.display();
 				});
 			});
+		row.settingEl.addClass("wr-theme-edit", "is-new");
 	}
 
 	private renderGroup(containerEl: HTMLElement, groupId: GroupId): void {
@@ -850,7 +924,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		);
 		for (const lex of s.lexicons) this.renderLexiconCard(el, lex);
 
-		// ＋ 새 어휘 사전 — 만든 사전은 어느 테마에도 자동으로 붙지 않는다(카드에서 켠다).
+		// ＋ 새 어휘 사전 — 만든 사전은 지금 고른 테마에 바로 연결한다(다른 테마는 카드에서 켠다).
+		// 예전에는 어느 테마에도 붙지 않아, 준비를 다 하고도 테마를 켜지 않으면 검색에 쓰이지 않았다.
 		const addEl = el.createDiv({ cls: "wr-cat-add wr-lexicon-add" });
 		let nameC: TextComponent;
 		new Setting(addEl)
@@ -871,8 +946,9 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						new Notice("같은 이름의 어휘 사전이 이미 있습니다.");
 						return;
 					}
+					const id = makeLexiconId();
 					s.lexicons.push({
-						id: makeLexiconId(),
+						id,
 						name,
 						fields: [],
 						domain: "",
@@ -880,9 +956,11 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						keywords: [],
 						synonyms: {},
 					});
+					const theme = getActiveProfile(s);
+					if (!theme.lexiconIds.includes(id)) theme.lexiconIds.push(id);
 					await this.plugin.saveSettings();
 					new Notice(
-						`‘${name}’ 어휘 사전을 만들었습니다. 카드에 키워드를 붙여 넣고 [사전 준비하기]를 누르세요.`,
+						`‘${name}’ 어휘 사전을 만들어 ‘${theme.name}’ 테마에 연결했습니다. 카드에 키워드를 붙여 넣고 [사전 준비하기]를 누르세요.`,
 					);
 					this.display();
 				});

@@ -2004,6 +2004,57 @@ export const WR_STYLES = `
 	padding: 3px 8px !important;
 }
 
+/* ── 설정 「테마」: 칩으로 고르고, 고른 테마를 바로 아래 줄에서 고친다 ── */
+.wr-theme-pick .setting-item-control {
+	display: none;
+}
+.wr-theme-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 10px;
+}
+.wr-theme-chips .wr-theme-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: auto;
+	padding: 5px 14px;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: 999px;
+	box-shadow: none;
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	cursor: pointer;
+}
+.wr-theme-chips .wr-theme-chip:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.wr-theme-chips .wr-theme-chip.is-active {
+	border-color: var(--interactive-accent);
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+.wr-theme-chips .wr-theme-chip-add {
+	border-style: dashed;
+}
+.wr-theme-chips .wr-theme-chip-add.is-active {
+	border-style: solid;
+}
+.wr-theme-chip-icon {
+	display: inline-flex;
+}
+.wr-theme-chip-icon svg {
+	width: 13px;
+	height: 13px;
+}
+/* 고른 테마(또는 새 테마)를 고치는 줄 — 위 칩과 이어져 보이게 왼쪽에 강조색 줄 */
+.wr-theme-edit.setting-item {
+	border-left: 3px solid var(--interactive-accent);
+}
 .wr-tabs {
 	display: flex;
 	gap: 4px;
