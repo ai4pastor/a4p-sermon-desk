@@ -41,11 +41,23 @@ import {
 import { folderLabel, formatVerse, parseNoteName } from "../related-label";
 import { collectBlocks, highlightRendered } from "./highlight-dom";
 
+/** [링크 삽입]이 들어갈 곳 — 지도 창이 화면을 덮고 있어 글로 보여 준다. */
+export interface MapInsertTarget {
+	noteName: string;
+	/** 자리 설명(「23번째 줄 · 「…」 뒤」 · 「노트 맨 끝」). */
+	place: string;
+	/** 읽기 화면인가(넣은 자리가 편집 커서로 보이지 않는다). */
+	reading: boolean;
+}
+
 export interface RelatedMapHost {
 	app: App;
 	getRelated(notePath: string): RelatedGroup[];
 	openNote(notePath: string, pane: "split" | "tab"): void;
-	insertLink(notePath: string): void;
+	/** 지금 링크가 들어갈 곳. 넣을 노트가 열려 있지 않으면 null. */
+	getInsertTarget(): MapInsertTarget | null;
+	/** 링크를 넣고 자리를 알린다. 넣었으면 true. */
+	insertLink(notePath: string): boolean;
 	/** 지도 창 글자 크기(%) — 바꾸면 설정에 저장된다. */
 	getFontScale(): ResultFontScale;
 	setFontScale(scale: ResultFontScale): void;
@@ -104,6 +116,9 @@ export class RelatedMapModal extends Modal {
 	private crumbEl: HTMLElement | null = null;
 	private fontEl: HTMLElement | null = null;
 	private panesEl: HTMLElement | null = null;
+	private targetEl: HTMLElement | null = null;
+	/** 이 창에서 링크를 넣은 노트 — 카드를 다시 펼쳐도 단추에 표시가 남는다. */
+	private inserted = new Set<string>();
 	private closed = false;
 	private renderComponent = new Component();
 	/** 한눈에 보기의 잎(노트 경로 → 단추들) — 오른쪽에서 펼친 노트를 표시한다. */
@@ -162,9 +177,11 @@ export class RelatedMapModal extends Modal {
 			cls: "wr-popup-path",
 			text: "카드를 누르면 근거 문단, 한 번 더 누르면 전체 · 카드 오른쪽 단추로 그 노트를 기준 삼아 타고 들어갑니다",
 		});
+		this.targetEl = header.createDiv({ cls: "wr-map-target" });
 		this.crumbEl = contentEl.createDiv({ cls: "wr-map-crumbs" });
 		this.panesEl = contentEl.createDiv({ cls: "wr-map-panes" });
 		this.renderFontControl();
+		this.renderInsertTarget();
 
 		this.stack = [rootFrame(this.nextId++, this.center)];
 		pushFrame(
@@ -204,6 +221,29 @@ export class RelatedMapModal extends Modal {
 		evt.stopPropagation();
 		if (evt.type === "mouseup" && evt.button === 3) this.goBack();
 	};
+
+	/** 머리말의 「링크가 들어갈 곳」 — 넣을 때마다 다시 그린다(커서가 넣은 링크 뒤로 옮겨 간다). */
+	private renderInsertTarget(): void {
+		const el = this.targetEl;
+		if (!el) return;
+		el.empty();
+		const target = this.host.getInsertTarget();
+		el.toggleClass("is-none", target === null);
+		const icon = el.createSpan({ cls: "wr-map-target-icon" });
+		setIcon(icon, target ? "text-cursor-input" : "circle-slash");
+		if (!target) {
+			el.createSpan({
+				text: "링크를 넣을 노트가 열려 있지 않습니다 — 넣을 노트를 편집 화면에 연 뒤 지도를 다시 열어 주세요",
+			});
+			return;
+		}
+		el.createSpan({ cls: "wr-map-target-label", text: "링크가 들어갈 곳" });
+		el.createSpan({ cls: "wr-map-target-note", text: target.noteName });
+		el.createSpan({
+			cls: "wr-map-target-place",
+			text: target.reading ? `${target.place} (읽기 화면)` : target.place,
+		});
+	}
 
 	/** 글자 − 100% + — 칸 안의 내용만 확대·축소(가운데 숫자를 누르면 100%). */
 	private renderFontControl(): void {
@@ -616,10 +656,26 @@ export class RelatedMapModal extends Modal {
 			this.close();
 			this.host.openNote(node.spec.path, "split");
 		});
-		const linkBtn = tools.createEl("button", { text: "링크 삽입" });
-		linkBtn.addEventListener("click", () =>
-			this.host.insertLink(node.spec.path),
-		);
+		const linkBtn = tools.createEl("button");
+		const markLink = (): void => {
+			const done = this.inserted.has(node.spec.path);
+			linkBtn.setText(done ? "✓ 넣음" : "링크 삽입");
+			linkBtn.toggleClass("is-done", done);
+			linkBtn.title = done
+				? "넣었습니다 — 한 번 더 누르면 또 넣습니다"
+				: "머리말의 「링크가 들어갈 곳」에 이 노트의 링크를 넣습니다";
+		};
+		markLink();
+		if (this.host.getInsertTarget() === null) {
+			linkBtn.disabled = true;
+			linkBtn.title = "링크를 넣을 노트가 열려 있지 않습니다";
+		}
+		linkBtn.addEventListener("click", () => {
+			if (!this.host.insertLink(node.spec.path)) return;
+			this.inserted.add(node.spec.path);
+			markLink();
+			this.renderInsertTarget();
+		});
 
 		const md = node.bodyEl.createDiv({ cls: "wr-map-md wr-md" });
 		md.setText("불러오는 중…");

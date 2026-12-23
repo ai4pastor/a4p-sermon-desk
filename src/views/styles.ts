@@ -1010,6 +1010,38 @@ export const WR_STYLES = `
 	flex: 0 0 auto;
 	zoom: var(--wr-map-zoom, 1);
 }
+/* 머리말의 「링크가 들어갈 곳」 — 지도 창이 화면을 덮어 넣은 자리가 안 보이므로 글로 알려 준다 */
+.wr-map-target {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 6px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.wr-map-target-icon {
+	display: inline-flex;
+	color: var(--text-accent);
+}
+.wr-map-target-icon svg {
+	width: 14px;
+	height: 14px;
+}
+.wr-map-target-note {
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+	font-weight: 600;
+}
+.wr-map-target-place {
+	color: var(--text-normal);
+}
+.wr-map-target.is-none,
+.wr-map-target.is-none .wr-map-target-icon {
+	color: var(--text-warning);
+}
 .wr-map-crumbs {
 	display: flex;
 	align-items: center;
@@ -1361,6 +1393,15 @@ export const WR_STYLES = `
 .wr-map .wr-map-tools button:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
+}
+.wr-map .wr-map-tools button.is-done {
+	border-color: var(--text-success);
+	color: var(--text-success);
+	font-weight: 600;
+}
+.wr-map .wr-map-tools button:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
 }
 /* ── 한눈에 보기: 기준 노트에서 종류별 가지가 뻗는 작은 지도(왼쪽 칸 아래) ── */
 .wr-map-tree {

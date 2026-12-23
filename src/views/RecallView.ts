@@ -29,6 +29,7 @@ import {
 } from "../settings";
 import { findRelated, type RelatedGroup } from "../related";
 import { buildCallout, calloutAlias, effectiveInsertMode } from "../insert";
+import { pickInsertPlace } from "../insert-place";
 import { stripTagPrefix } from "../markdown-text";
 import { paragraphAround } from "../paragraph";
 import { preloadMorpheme, tokenize } from "../morpheme";
@@ -59,7 +60,7 @@ import { renderHitList, unmountHitList } from "./HitList";
 import { renderChatPanel, unmountChatPanel } from "./ChatPanel";
 import { AnswerPopupModal } from "./AnswerPopupModal";
 import { NotePopupModal } from "./NotePopupModal";
-import { RelatedMapModal } from "./RelatedMapModal";
+import { RelatedMapModal, type MapInsertTarget } from "./RelatedMapModal";
 import type { MapNodeSpec } from "../related-map";
 import {
 	MAX_CHUNKS_PER_NOTE,
@@ -1657,14 +1658,17 @@ export class RecallView extends ItemView {
 		focusPath: string | null,
 		rootLabel?: string,
 	): void {
+		// 링크를 넣을 노트는 지도를 열 때 정해 둔다 — 창이 화면을 덮는 동안 바뀌지 않게.
+		const insertView = this.findMapInsertView();
 		new RelatedMapModal(
 			{
 				app: this.app,
 				getRelated: (notePath) => this.getRelated(notePath),
 				openNote: (notePath, pane) =>
 					void this.openHit(this.pathHit(notePath), pane),
+				getInsertTarget: () => this.mapInsertTarget(insertView),
 				insertLink: (notePath) =>
-					this.insertWikilink(this.pathHit(notePath)),
+					this.insertLinkFromMap(insertView, notePath),
 				getFontScale: () => this.host.settings.mapFontScale,
 				setFontScale: (scale) => {
 					this.host.settings.mapFontScale = scale;
@@ -1828,6 +1832,71 @@ export class RecallView extends ItemView {
 				? "A4P Sermon Desk: 선택한 글 뒤에 링크 삽입됨 (선택한 글은 그대로)"
 				: "A4P Sermon Desk: 링크 삽입됨",
 		);
+	}
+
+	/**
+	 * 지도에서 링크를 넣을 편집 화면 — 지금 편집 중인 노트, 없으면 패널이 따라가던 노트.
+	 * 그 노트가 닫혀 있으면 null(열려 있는 아무 노트에나 넣지 않는다).
+	 */
+	private findMapInsertView(): MarkdownView | null {
+		const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+		if (active?.file) return active;
+		const tracked = this.currentTrackedPath;
+		if (!tracked) return null;
+		for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+			if (
+				leaf.view instanceof MarkdownView &&
+				leaf.view.file?.path === tracked
+			) {
+				return leaf.view;
+			}
+		}
+		return null;
+	}
+
+	/** 지도 위쪽 「링크가 들어갈 곳」 표시용 — 넣을 노트가 없으면 null. */
+	private mapInsertTarget(view: MarkdownView | null): MapInsertTarget | null {
+		if (!view?.file) return null;
+		const { editor } = view;
+		const place = pickInsertPlace(
+			editor,
+			editor.getCursor("from"),
+			editor.getCursor("to"),
+		);
+		return {
+			noteName: view.file.basename,
+			place: place.label,
+			reading: view.getMode() === "preview",
+		};
+	}
+
+	/** 지도의 [링크 삽입] — 넣은 자리를 알림으로 알려 준다. 넣었으면 true. */
+	private insertLinkFromMap(view: MarkdownView | null, notePath: string): boolean {
+		if (!view?.file) {
+			new Notice("A4P Sermon Desk: 링크를 넣을 노트가 열려 있지 않습니다");
+			return false;
+		}
+		const { editor } = view;
+		const place = pickInsertPlace(
+			editor,
+			editor.getCursor("from"),
+			editor.getCursor("to"),
+		);
+		const text = place.prefix + this.buildWikilink(this.pathHit(notePath));
+		editor.replaceRange(text, place.pos);
+		// 커서를 넣은 링크 뒤로 — 이어서 넣으면 그 뒤에 붙는다.
+		const tail = text.slice(text.lastIndexOf("\n") + 1);
+		editor.setCursor(
+			place.prefix === "\n"
+				? { line: place.pos.line + 1, ch: tail.length }
+				: { line: place.pos.line, ch: place.pos.ch + text.length },
+		);
+		new Notice(
+			place.atEnd
+				? `A4P Sermon Desk: 「${view.file.basename}」 맨 끝(${place.lineNo}번째 줄)에 링크를 넣었습니다`
+				: `A4P Sermon Desk: 「${view.file.basename}」 ${place.lineNo}번째 줄에 링크를 넣었습니다`,
+		);
+		return true;
 	}
 
 	private handleDragLink(e: DragEvent, hit: HybridHit): void {
