@@ -110,7 +110,7 @@ const TABS: { id: TabId; label: string }[] = [
 ];
 
 const REINDEX_TOOLTIP =
-	"새로 쓰거나 고친 노트만 다시 읽고, 사라진 노트의 색인은 정리합니다. 폴더·어휘 사전·보호 단어 변경도 함께 반영합니다. 처음이거나 업그레이드 직후엔 자동으로 전체를 다시 만듭니다.";
+	"새로 쓰거나 고친 노트만 다시 읽고, 사라진 노트의 색인은 정리합니다. 폴더·주제어 목록·보호 단어 변경도 함께 반영합니다. 처음이거나 업그레이드 직후엔 자동으로 전체를 다시 만듭니다.";
 
 const count = (n: number) => n.toLocaleString("ko-KR");
 const mb = (b: number) => (b / 1048576).toFixed(1);
@@ -274,7 +274,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			const why: string[] = [];
 			if (missing > 0) why.push(`아직 읽지 않은 노트 ${count(missing)}개`);
 			if (foldersChanged) why.push("폴더 설정 변경");
-			if (lexChanged) why.push("어휘 사전 변경");
+			if (lexChanged) why.push("주제어 목록 변경");
 			if (protectedChanged) why.push("보호 단어 변경");
 			say(
 				"warn",
@@ -382,7 +382,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	/**
 	 * 테마 — 칩으로 고르고(패널의 테마 칩과 같은 모양), 바로 아래 줄이 「지금 고른 테마: ‘설교’」를 말한다.
 	 * 그 줄의 [이름 바꾸기]를 누르면 「‘설교’ 테마의 이름 바꾸기」로, [＋ 새 테마]를 누르면 「새 테마 만들기」로 바뀐다.
-	 * 어휘 사전 연결은 사전 카드, 채팅 역할은 ‘기능’ 탭에 있다.
+	 * 주제어 목록 연결은 사전 카드, 채팅 역할은 ‘기능’ 탭에 있다.
 	 */
 	private renderProfiles(el: HTMLElement): void {
 		const s = this.plugin.settings;
@@ -459,7 +459,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						}
 						const ok = await confirmModal(this.app, {
 							title: `‘${active.name}’ 테마를 삭제할까요?`,
-							body: "이 테마에 저장한 폴더 점수와 채팅 역할이 지워집니다. 폴더와 어휘 사전, 다른 테마는 그대로입니다. 이 동작은 되돌릴 수 없습니다.",
+							body: "이 테마에 저장한 폴더 점수와 채팅 역할이 지워집니다. 폴더와 주제어 목록, 다른 테마는 그대로입니다. 이 동작은 되돌릴 수 없습니다.",
 							confirmText: "삭제",
 							warning: true,
 						});
@@ -953,36 +953,36 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 
 	// ───────────────────────── 검색 강화 ─────────────────────────
 
-	/** 📚 어휘 사전 — 사전마다 카드 하나(이름·노트 속성·분야·키워드 + [사전 준비하기] + 쓰는 테마). */
+	/** 📚 주제어 목록 — 사전마다 카드 하나(이름·노트 속성·분야·키워드 + [주제어 준비하기] + 쓰는 테마). */
 	private renderLexicons(el: HTMLElement): void {
 		const s = this.plugin.settings;
 		this.heading(
 			el,
-			"📚 어휘 사전",
-			"선택 사항입니다(건너뛰어도 검색은 됩니다). 분야별 키워드 목록을 등록해 두면 글에 다른 말로 적혀 있어도(예: ‘거듭남’ → ‘중생’) 그 키워드가 달린 노트를 찾아냅니다.",
+			"📚 주제어 목록",
+			"선택 사항입니다(건너뛰어도 검색은 됩니다). 노트에 붙이는 주제어를 등록해 두면 글에 다른 말로 적혀 있어도(예: ‘거듭남’ → ‘중생’) 그 주제어가 달린 노트를 찾아냅니다. WORD 분류법을 쓰신다면 D값(doctrine · discipline) 목록을 그대로 붙여 넣으면 됩니다.",
 		);
 		for (const lex of s.lexicons) this.renderLexiconCard(el, lex);
 
-		// ＋ 새 어휘 사전 — 만든 사전은 지금 고른 테마에 바로 연결한다(다른 테마는 카드에서 켠다).
+		// ＋ 새 주제어 목록 — 만든 사전은 지금 고른 테마에 바로 연결한다(다른 테마는 카드에서 켠다).
 		// 예전에는 어느 테마에도 붙지 않아, 준비를 다 하고도 테마를 켜지 않으면 검색에 쓰이지 않았다.
 		const addEl = el.createDiv({ cls: "wr-cat-add wr-lexicon-add" });
 		let nameC: TextComponent;
 		new Setting(addEl)
-			.setName("＋ 새 어휘 사전")
-			.setDesc("이름을 적고 [추가]를 누르면 카드가 생깁니다. 예: 교리, 개념")
+			.setName("＋ 새 주제어 목록")
+			.setDesc("이름을 적고 [추가]를 누르면 카드가 생깁니다. 예: 교리(doctrine), 분야(discipline)")
 			.addText((t) => {
 				nameC = t;
-				t.setPlaceholder("사전 이름");
+				t.setPlaceholder("목록 이름");
 			})
 			.addButton((btn) => {
 				btn.setButtonText("추가").onClick(async () => {
 					const name = nameC.getValue().trim();
 					if (!name) {
-						new Notice("어휘 사전 이름을 입력해주세요.");
+						new Notice("주제어 목록 이름을 입력해주세요.");
 						return;
 					}
 					if (s.lexicons.some((l) => l.name === name)) {
-						new Notice("같은 이름의 어휘 사전이 이미 있습니다.");
+						new Notice("같은 이름의 주제어 목록이 이미 있습니다.");
 						return;
 					}
 					const id = makeLexiconId();
@@ -999,14 +999,14 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 					if (!theme.lexiconIds.includes(id)) theme.lexiconIds.push(id);
 					await this.plugin.saveSettings();
 					new Notice(
-						`‘${name}’ 어휘 사전을 만들어 ‘${theme.name}’ 테마에 연결했습니다. 카드에 키워드를 붙여 넣고 [사전 준비하기]를 누르세요.`,
+						`‘${name}’ 주제어 목록을 만들어 ‘${theme.name}’ 테마에 연결했습니다. 카드에 주제어를 붙여 넣고 [주제어 준비하기]를 누르세요.`,
 					);
 					this.display();
 				});
 			});
 	}
 
-	/** 🗑 어휘 사전 삭제 — 설정(전 테마의 lexiconIds 포함)과 DB(노트 매핑·키 임베딩) 모두. 확인 모달 후. */
+	/** 🗑 주제어 목록 삭제 — 설정(전 테마의 lexiconIds 포함)과 DB(노트 매핑·키 임베딩) 모두. 확인 모달 후. */
 	private async deleteLexicon(lex: Lexicon): Promise<void> {
 		// 색인을 불러오기 전에 지우면 노트 매핑·키 임베딩 행이 DB에 고아로 남는다
 		if (!this.plugin.db) {
@@ -1020,9 +1020,9 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			.filter((p) => p.lexiconIds.includes(lex.id))
 			.map((p) => p.name);
 		const ok = await confirmModal(this.app, {
-			title: `‘${lex.name}’ 어휘 사전을 삭제할까요?`,
-			body: `키워드 ${lex.keywords.length}개와 동의어, 키 임베딩, 노트 연결이 지워집니다.${
-				users.length > 0 ? ` 이 사전을 쓰는 테마: ${users.join(", ")}.` : ""
+			title: `‘${lex.name}’ 주제어 목록을 삭제할까요?`,
+			body: `주제어 ${lex.keywords.length}개와 동의어, 임베딩, 노트 연결이 지워집니다.${
+				users.length > 0 ? ` 이 목록을 쓰는 테마: ${users.join(", ")}.` : ""
 			} 이 동작은 되돌릴 수 없습니다 — 다시 만들면 처음부터 다시 준비해야 합니다.`,
 			confirmText: "삭제",
 			warning: true,
@@ -1041,7 +1041,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		}
 		await this.plugin.saveSettings();
 		this.plugin.rerunRecallViewsSearch();
-		new Notice(`‘${lex.name}’ 어휘 사전을 삭제했습니다.`);
+		new Notice(`‘${lex.name}’ 주제어 목록을 삭제했습니다.`);
 		this.display();
 	}
 
@@ -1056,7 +1056,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		const delBtn = header.createEl("button", {
 			text: "🗑 삭제",
 			cls: "wr-lexicon-del",
-			title: "이 어휘 사전을 삭제합니다 (키워드·동의어·키 임베딩·노트 연결 포함)",
+			title: "이 주제어 목록을 삭제합니다 (주제어·동의어·임베딩·노트 연결 포함)",
 		});
 		delBtn.addEventListener("click", () => void this.deleteLexicon(lex));
 
@@ -1073,7 +1073,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		new Setting(groupEl)
 			.setName("노트 속성 이름")
 			.setDesc(
-				"노트 속성(프런트매터) 중 이 사전의 키워드를 적어 두는 칸의 이름입니다. 쉼표로 여러 개. ‘tags’를 넣으면 태그도 함께 봅니다.",
+				"노트 속성(프런트매터) 중 이 목록의 주제어를 적어 두는 칸의 이름입니다(WORD의 D값이면 doctrine 또는 discipline). 쉼표로 여러 개. ‘tags’를 넣으면 태그도 함께 봅니다.",
 			)
 			.addText((t) =>
 				t
@@ -1102,9 +1102,9 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(groupEl)
-			.setName("키워드 목록")
+			.setName("주제어")
 			.setDesc(
-				"분류표나 목록을 그대로 붙여 넣으세요. [[키워드]] 또는 \"키워드\" 모양을 알아보고, 앞에 붙은 이모지는 떼어 냅니다.",
+				"분류표나 목록을 그대로 붙여 넣으세요. [[주제어]] 또는 \"주제어\" 모양을 알아보고, 앞에 붙은 이모지는 떼어 냅니다.",
 			);
 		const ta = groupEl.createEl("textarea", { cls: "wr-lexicon-raw" });
 		ta.value = lex.raw;
@@ -1131,23 +1131,23 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			const unlinked =
 				!!db &&
 				(getMeta(db, DOCTRINE_FP_KEY) ?? "") !== lexiconIndexFingerprint(s);
-			const numbers = `키워드 ${count(total)}개 · 동의어 ${count(synDone)}/${count(total)} · 임베딩 ${count(Math.min(embedded, total))}/${count(total)}`;
+			const numbers = `주제어 ${count(total)}개 · 동의어 ${count(synDone)}/${count(total)} · 임베딩 ${count(Math.min(embedded, total))}/${count(total)}`;
 
 			let text: string;
 			let recommend = false;
 			if (edited) {
 				text =
-					"✏️ 키워드 목록이 바뀌었습니다 — [사전 준비하기]를 눌러야 반영됩니다.";
+					"✏️ 주제어가 바뀌었습니다 — [주제어 준비하기]를 눌러야 반영됩니다.";
 				recommend = true;
 			} else if (total === 0) {
-				text = "키워드 목록을 붙여 넣고 [사전 준비하기]를 누르세요.";
+				text = "주제어를 붙여 넣고 [주제어 준비하기]를 누르세요.";
 			} else if (unlinked) {
-				text = `⚠️ 바뀐 내용이 아직 노트에 연결되지 않았습니다 — [사전 준비하기]를 누르세요. (${numbers})`;
+				text = `⚠️ 바뀐 내용이 아직 노트에 연결되지 않았습니다 — [주제어 준비하기]를 누르세요. (${numbers})`;
 				recommend = true;
 			} else if (!hasKey && (synDone < total || embedded < total)) {
-				text = `키워드 ${count(total)}개가 노트와 연결되어 있습니다. ‘기본’ 탭에 API 키를 넣고 [사전 준비하기]를 누르면 비슷한 말로도 찾게 됩니다.`;
+				text = `주제어 ${count(total)}개가 노트와 연결되어 있습니다. ‘기본’ 탭에 API 키를 넣고 [주제어 준비하기]를 누르면 비슷한 말로도 찾게 됩니다.`;
 			} else if (embedded < total || synDone === 0) {
-				text = `⚠️ 준비가 덜 됐습니다 — [사전 준비하기]를 누르세요. (${numbers})`;
+				text = `⚠️ 준비가 덜 됐습니다 — [주제어 준비하기]를 누르세요. (${numbers})`;
 				recommend = true;
 			} else {
 				text = `✅ 준비 완료 — ${numbers}${lastAt ? ` (${agoText(lastAt)})` : ""}`;
@@ -1156,7 +1156,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				total > 0 &&
 				!s.profiles.some((p) => p.lexiconIds.includes(lex.id))
 			) {
-				text += " ⚠️ 이 사전을 쓰는 테마가 없습니다 — 아래에서 테마를 켜세요.";
+				text += " ⚠️ 이 목록을 쓰는 테마가 없습니다 — 아래에서 테마를 켜세요.";
 			}
 			statusEl.setText(text);
 			if (prepBtn) {
@@ -1166,13 +1166,13 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		};
 
 		new Setting(groupEl)
-			.setName("사전 준비하기")
+			.setName("주제어 준비하기")
 			.setDesc(
-				"키워드 읽기 → 동의어 만들기(AI) → 임베딩 → 노트와 연결까지 한 번에 합니다. 동의어와 임베딩에 소액의 OpenAI 비용이 듭니다.",
+				"주제어 읽기 → 동의어 만들기(AI) → 임베딩 → 노트와 연결까지 한 번에 합니다. 동의어와 임베딩에 소액의 OpenAI 비용이 듭니다.",
 			)
 			.addButton((btn) => {
 				prepBtn = btn;
-				btn.setButtonText("사전 준비하기").onClick(async () => {
+				btn.setButtonText("주제어 준비하기").onClick(async () => {
 					btn.setDisabled(true);
 					await this.prepareLexicon(lex, ta.value, (label) =>
 						btn.setButtonText(label),
@@ -1182,8 +1182,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			});
 
 		const themeSetting = new Setting(groupEl)
-			.setName("이 사전을 쓰는 테마")
-			.setDesc("켠 테마로 검색할 때만 이 사전을 씁니다.");
+			.setName("이 목록을 쓰는 테마")
+			.setDesc("켠 테마로 검색할 때만 이 목록을 씁니다.");
 		for (const p of s.profiles) {
 			const label = themeSetting.controlEl.createEl("label", {
 				cls: "wr-check",
@@ -1207,7 +1207,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	}
 
 	/**
-	 * [사전 준비하기] — 키워드 읽기 → 동의어(없는 것만) → 키 임베딩(전체) → 노트 연결(색인 업데이트).
+	 * [주제어 준비하기] — 키워드 읽기 → 동의어(없는 것만) → 키 임베딩(전체) → 노트 연결(색인 업데이트).
 	 * API 키가 없으면 동의어·임베딩을 건너뛰고 키워드와 노트 연결까지만 한다.
 	 */
 	private async prepareLexicon(
@@ -1222,7 +1222,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		const total = lex.keywords.length;
 		if (total === 0) {
 			new Notice(
-				"A4P Sermon Desk: 키워드를 찾지 못했습니다 — [[키워드]] 또는 \"키워드\" 모양으로 붙여 넣어 주세요.",
+				"A4P Sermon Desk: 주제어를 찾지 못했습니다 — [[주제어]] 또는 \"주제어\" 모양으로 붙여 넣어 주세요.",
 			);
 			return;
 		}
@@ -1252,7 +1252,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			} catch (e) {
 				console.error("[a4p-sermon-desk] lexicon prepare", e);
 				new Notice(
-					`A4P Sermon Desk: 사전 준비가 중간에 멈췄습니다 — ${e instanceof Error ? e.message : String(e)}. 다시 누르면 이어서 합니다.`,
+					`A4P Sermon Desk: 주제어 준비가 중간에 멈췄습니다 — ${e instanceof Error ? e.message : String(e)}. 다시 누르면 이어서 합니다.`,
 					10000,
 				);
 				return;
@@ -1263,8 +1263,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		await plugin.runReindex();
 		new Notice(
 			apiKey
-				? `A4P Sermon Desk: ‘${lex.name}’ 사전 준비 완료 — 키워드 ${count(total)}개`
-				: `A4P Sermon Desk: ‘${lex.name}’ 키워드 ${count(total)}개를 노트와 연결했습니다. API 키를 넣고 다시 누르면 동의어·임베딩도 만듭니다.`,
+				? `A4P Sermon Desk: ‘${lex.name}’ 주제어 준비 완료 — 주제어 ${count(total)}개`
+				: `A4P Sermon Desk: ‘${lex.name}’ 주제어 ${count(total)}개를 노트와 연결했습니다. API 키를 넣고 다시 누르면 동의어·임베딩도 만듭니다.`,
 		);
 	}
 
@@ -1361,13 +1361,13 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		refresh();
 	}
 
-	/** 🔤 보호 단어 — garu 오분해 보완. 어휘 사전 키워드·동의어는 자동, 직접 추가 가능. */
+	/** 🔤 보호 단어 — garu 오분해 보완. 주제어 목록 키워드·동의어는 자동, 직접 추가 가능. */
 	private renderProtectedTerms(el: HTMLElement): void {
 		const s = this.plugin.settings;
 		this.heading(
 			el,
 			"🔤 보호 단어",
-			"한국어 분석기가 낱말을 잘못 쪼갤 때가 있습니다(예: ‘거룩해지는’에서 ‘거룩’이 사라짐). 여기 넣은 단어는 항상 검색어로 살립니다. 어휘 사전의 키워드·동의어는 자동으로 포함됩니다.",
+			"한국어 분석기가 낱말을 잘못 쪼갤 때가 있습니다(예: ‘거룩해지는’에서 ‘거룩’이 사라짐). 여기 넣은 단어는 항상 검색어로 살립니다. 주제어 목록의 주제어·동의어는 자동으로 포함됩니다.",
 		);
 		const auto = deriveProtectedTerms({
 			lexicons: s.lexicons,
@@ -1527,7 +1527,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		new Setting(el)
 			.setName("폴더 설정 초기화")
 			.setDesc(
-				"검색할 폴더·테마별 점수·제외 폴더만 처음 상태로 되돌립니다. API 키, 어휘 사전, 채팅·메모 설정은 그대로 둡니다.",
+				"검색할 폴더·테마별 점수·제외 폴더만 처음 상태로 되돌립니다. API 키, 주제어 목록, 채팅·메모 설정은 그대로 둡니다.",
 			)
 			.addButton((btn: ButtonComponent) => {
 				btn.setButtonText("초기화")
@@ -1535,7 +1535,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 					.onClick(async () => {
 						const ok = await confirmModal(this.app, {
 							title: "폴더 설정을 초기화할까요?",
-							body: `검색 대상 폴더 ${this.plugin.settings.folders.length}개와 테마 ${this.plugin.settings.profiles.length}개의 가중치, 제외 폴더 목록이 지워집니다. API 키·어휘 사전은 유지됩니다. 이 동작은 되돌릴 수 없습니다.`,
+							body: `검색 대상 폴더 ${this.plugin.settings.folders.length}개와 테마 ${this.plugin.settings.profiles.length}개의 가중치, 제외 폴더 목록이 지워집니다. API 키·주제어 목록은 유지됩니다. 이 동작은 되돌릴 수 없습니다.`,
 							confirmText: "초기화",
 							warning: true,
 						});

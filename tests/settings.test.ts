@@ -716,7 +716,7 @@ describe("어휘 사전(렉시콘) — v3→v4 백필·정제", () => {
 		} as unknown as WeightedRecallSettings);
 		expect(out.lexicons.map((l) => l.id)).toEqual(["doctrine", "concept"]);
 		const concept = out.lexicons[1];
-		expect(concept.name).toBe("어휘 사전 2");
+		expect(concept.name).toBe("주제어 목록 2");
 		expect(concept.fields).toEqual(["concept", "tags"]);
 		expect(concept.domain).toBe("AI 윤리");
 		expect(concept.keywords).toEqual(["정렬"]);

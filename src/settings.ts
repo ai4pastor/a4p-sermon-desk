@@ -68,14 +68,14 @@ export interface WeightProfile {
 	name: string;
 	/** 폴더 path → 0~10 정수. normalizeSettings가 folders 전체 커버를 보장. */
 	weights: Record<string, number>;
-	/** 이 테마의 태그 검색이 쓰는 어휘 사전 id(순서 = 병합 순서). 빈 배열 = 태그 전용. */
+	/** 이 테마의 태그 검색이 쓰는 주제어 목록 id(순서 = 병합 순서). 빈 배열 = 태그 전용. */
 	lexiconIds: string[];
 	/** 채팅 시스템 프롬프트 첫 문장의 역할 — "당신은 ${chatRole}입니다." */
 	chatRole: string;
 }
 
 /**
- * 이름 있는 어휘 사전(렉시콘) — 태그 검색의 키워드 매칭·동의어·키 임베딩 단위.
+ * 이름 있는 주제어 목록(렉시콘) — 태그 검색의 키워드 매칭·동의어·키 임베딩 단위.
  * v3 이하의 전역 '교리(DOCTRINE)' 설정은 id "doctrine" 렉시콘으로 무손실 백필된다.
  */
 export interface Lexicon {
@@ -139,11 +139,11 @@ export interface WeightedRecallSettings {
 	resultFontScale: ResultFontScale;
 	/** 이어진 노트 지도(모달) 글자 크기(%, 90~150). 지도 창의 − / + 에서만 바꾼다. */
 	mapFontScale: ResultFontScale;
-	/** 형태소 보호 단어(직접 추가분). 어휘 사전의 키워드·동의어는 자동 포함. */
+	/** 형태소 보호 단어(직접 추가분). 주제어 목록의 키워드·동의어는 자동 포함. */
 	protectedTerms: string[];
 	relevanceThreshold: number;
 	/**
-	 * 어휘 사전 목록. v3 이하의 doctrineRaw/doctrineKeywords/doctrineSynonyms는
+	 * 주제어 목록 목록. v3 이하의 doctrineRaw/doctrineKeywords/doctrineSynonyms는
 	 * normalizeSettings가 id "doctrine" 렉시콘 1개로 무손실 백필한다.
 	 */
 	lexicons: Lexicon[];
@@ -272,7 +272,7 @@ function normalizeLexicons(v: unknown): Lexicon[] {
 			name:
 				typeof l.name === "string" && l.name.trim()
 					? l.name.trim()
-					: `어휘 사전 ${out.length + 1}`,
+					: `주제어 목록 ${out.length + 1}`,
 			fields: uniqueTrimmed(filterStrings(l.fields)),
 			domain: typeof l.domain === "string" ? l.domain.trim() : "",
 			raw: typeof l.raw === "string" ? l.raw : "",
@@ -657,7 +657,7 @@ export function getActiveProfile(
 	);
 }
 
-// ── 어휘 사전(렉시콘) ──
+// ── 주제어 목록(렉시콘) ──
 
 export function makeLexiconId(): string {
 	return `lx${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

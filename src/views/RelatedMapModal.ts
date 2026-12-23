@@ -81,7 +81,7 @@ const KIND_ICON: Record<RelatedKind, string> = {
 const KIND_HINT: Record<RelatedKind, string> = {
 	source: "기준 노트를 링크한 노트 — 설교조각이면 원래 설교",
 	verse: "기준 노트와 같은 성경 구절을 다룬 노트",
-	topic: "기준 노트와 어휘 사전 키워드·태그를 함께 가진 노트",
+	topic: "기준 노트와 주제어·태그를 함께 가진 노트",
 };
 
 type NodeState = "closed" | "peek" | "full";

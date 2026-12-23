@@ -927,7 +927,7 @@ export default class WeightedRecallPlugin extends Plugin {
 				await this.saveSettings();
 				if (__DEV__) {
 					console.log(
-						"[a4p-sermon-desk] 설정 마이그레이션: 테마 프로파일·어휘 사전 백필됨",
+						"[a4p-sermon-desk] 설정 마이그레이션: 테마 프로파일·주제어 목록 백필됨",
 					);
 				}
 			}

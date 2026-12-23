@@ -510,7 +510,7 @@ const RELATED_LABEL: Record<RelatedKind, string> = {
 const RELATED_HINT: Record<RelatedKind, string> = {
 	source: "이 노트를 링크한 노트 — 설교조각이면 원래 설교",
 	verse: "이 노트에 있는 성경 구절을 함께 다룬 노트",
-	topic: "어휘 사전 키워드·태그를 함께 가진 노트",
+	topic: "주제어·태그를 함께 가진 노트",
 };
 
 /** 그룹 머리 아이콘(Lucide) — 지도 창(RelatedMapModal)과 같은 것. */
@@ -832,7 +832,7 @@ function WhyTag(props: {
 	return (
 		<>
 			<div class="wr-why-note">
-				태그·키워드(어휘 사전) 매칭 — 의미 검색과 다른 점수 체계입니다
+				태그·주제어 매칭 — 의미 검색과 다른 점수 체계입니다
 			</div>
 			<WhyRow label="근거 키">
 				{t.keys.length === 0 ? (
@@ -926,8 +926,8 @@ const MAX_KEY_CHIPS = 6;
 const MAX_TAG_CHIPS = 5;
 
 const KEY_KIND_LABEL: Record<string, string> = {
-	dExact: "어휘 사전 키워드와 정확히 일치",
-	dSyn: "어휘 사전 동의어로 일치",
+	dExact: "주제어와 정확히 일치",
+	dSyn: "주제어의 동의어로 일치",
 	dVec: "의미가 비슷해 발견된 키워드 (벡터)",
 	tExact: "태그와 정확히 일치",
 	tVec: "의미가 비슷해 발견된 태그 (벡터)",
