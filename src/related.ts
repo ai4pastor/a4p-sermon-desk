@@ -2,7 +2,7 @@
 // obsidian 무의존: 링크 그래프(metadataCache.resolvedLinks/unresolvedLinks 모양)와 색인 DB만 받는다.
 //
 //   링크한 노트: 이 노트를 링크한 노트(백링크) — 설교조각이면 원래 설교
-//   같은 구절  : 같은 성경 구절 링크([[요3_16]])를 가진 노트 — 구절이 없으면 원래 설교의 구절로
+//   같은 구절  : 같은 성경 구절 링크([[요3_16]])를 가진 노트 — 이 노트가 직접 가진 구절만
 //   같은 주제  : 어휘 사전 키워드·태그를 함께 가진 노트(색인 DB)
 //
 // 길을 고른다: 링크가 아주 많은 모음 노트(허브)와 성경 구절 노트 자신은 따라가지 않는다.
@@ -180,17 +180,17 @@ export function relatedByLinks(
 		for (const dest of Object.keys(resolved[r.path])) skip.add(dest);
 	}
 
-	// ② 같은 구절 — 자기 구절, 없으면 원래 원고(첫 번째 링크한 노트)의 구절.
-	let verseRefs = versesOf(graph, path);
-	if (verseRefs.length === 0 && ranked.length > 0) {
-		verseRefs = versesOf(graph, ranked[0].path);
-	}
+	// ② 같은 구절 — 이 노트가 직접 가진 구절만. 구절이 없는 조각은 원고의 구절을 빌리지 않는다
+	// (원고의 다른 조각에 달린 구절로 무관한 노트가 걸린다 — 원고를 기준 삼아 타고 들어가면 나온다).
+	const verseRefs = versesOf(graph, path);
 	const verses: RelatedItem[] = [];
 	if (verseRefs.length > 0) {
 		const df = new Map<string, number>();
-		const found: { path: string; shared: string[] }[] = [];
+		let found: { path: string; shared: string[] }[] = [];
+		// 이 노트가 직접 링크한 노트(원고라면 자기 조각)는 이미 이어져 있으므로 뺀다.
+		const mine = resolved[path] ?? {};
 		for (const src of allSources) {
-			if (skip.has(src)) continue;
+			if (skip.has(src) || mine[src] !== undefined) continue;
 			let shared: string[] | null = null;
 			for (const v of verseRefs) {
 				if (citesVerse(graph, src, v)) (shared ??= []).push(v.name);
@@ -203,8 +203,21 @@ export function relatedByLinks(
 			) {
 				continue;
 			}
-			for (const name of shared) df.set(name, (df.get(name) ?? 0) + 1);
 			found.push({ path: src, shared });
+		}
+		// 조각과 그 조각을 품은 원고가 같은 구절로 함께 걸리면 조각만 남긴다 —
+		// 원고의 겹친 구절이 모두 자기가 링크한 후보(조각)에서 나올 때. 원고는 조각의 「링크한 노트」로 간다.
+		const sharedOf = new Map(found.map((f) => [f.path, f.shared]));
+		found = found.filter((f) => {
+			const covered = new Set<string>();
+			for (const dest of Object.keys(resolved[f.path] ?? {})) {
+				if (resolved[dest]?.[f.path] !== undefined) continue;
+				for (const name of sharedOf.get(dest) ?? []) covered.add(name);
+			}
+			return !f.shared.every((name) => covered.has(name));
+		});
+		for (const f of found) {
+			for (const name of f.shared) df.set(name, (df.get(name) ?? 0) + 1);
 		}
 		const weight = (name: string): number =>
 			1 / Math.log2(1 + (df.get(name) ?? 1));

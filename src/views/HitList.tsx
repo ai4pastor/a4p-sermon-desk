@@ -509,7 +509,7 @@ const RELATED_LABEL: Record<RelatedKind, string> = {
 
 const RELATED_HINT: Record<RelatedKind, string> = {
 	source: "이 노트를 링크한 노트 — 설교조각이면 원래 설교",
-	verse: "같은 성경 구절을 다룬 노트 — 이 노트에 구절이 없으면 원래 설교의 구절로 찾음",
+	verse: "이 노트에 있는 성경 구절을 함께 다룬 노트",
 	topic: "어휘 사전 키워드·태그를 함께 가진 노트",
 };
 
