@@ -133,8 +133,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	private shown = false;
 	/** 지금 보고 있는 탭 — 다시 그려도 같은 탭에 머문다. */
 	private tab: TabId = "basic";
-	/** 「＋ 새 테마」를 눌러 새 테마 이름을 적는 중인가. */
-	private addingProfile = false;
+	/** 테마 칸 아래 줄이 지금 하는 일 — 보기 | 고른 테마 이름 바꾸기 | 새 테마 만들기(한 번에 하나만). */
+	private profileMode: "view" | "rename" | "add" = "view";
 
 	constructor(app: App, plugin: WeightedRecallPlugin) {
 		super(app, plugin);
@@ -142,6 +142,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	}
 
 	hide(): void {
+		this.profileMode = "view";
 		this.shown = false;
 		this.tab = "basic";
 		super.hide();
@@ -379,8 +380,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	}
 
 	/**
-	 * 테마 — 칩으로 고르고(패널의 테마 칩과 같은 모양), 고른 테마의 이름·삭제는 바로 아래 한 줄에서.
-	 * [＋ 새 테마]를 누르면 그 줄이 「새 테마 만들기」로 바뀐다.
+	 * 테마 — 칩으로 고르고(패널의 테마 칩과 같은 모양), 바로 아래 줄이 「지금 고른 테마: ‘설교’」를 말한다.
+	 * 그 줄의 [이름 바꾸기]를 누르면 「‘설교’ 테마의 이름 바꾸기」로, [＋ 새 테마]를 누르면 「새 테마 만들기」로 바뀐다.
 	 * 어휘 사전 연결은 사전 카드, 채팅 역할은 ‘기능’ 탭에 있다.
 	 */
 	private renderProfiles(el: HTMLElement): void {
@@ -401,7 +402,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		pick.settingEl.addClass("wr-theme-pick");
 		const chips = pick.infoEl.createDiv({ cls: "wr-theme-chips" });
 		for (const p of s.profiles) {
-			const on = p.id === active.id && !this.addingProfile;
+			const on = p.id === active.id && this.profileMode !== "add";
 			const chip = chips.createEl("button", {
 				cls: `wr-theme-chip${on ? " is-active" : ""}`,
 			});
@@ -411,61 +412,42 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				? "지금 고른 테마 — 아래 점수가 이 테마의 값입니다"
 				: `‘${p.name}’ 테마로 바꿉니다`;
 			chip.addEventListener("click", async () => {
-				this.addingProfile = false;
+				this.profileMode = "view";
 				s.activeProfileId = p.id;
 				await refreshAfterChange();
 			});
 		}
 		const addChip = chips.createEl("button", {
-			cls: `wr-theme-chip wr-theme-chip-add${this.addingProfile ? " is-active" : ""}`,
+			cls: `wr-theme-chip wr-theme-chip-add${this.profileMode === "add" ? " is-active" : ""}`,
 		});
 		setIcon(addChip.createSpan({ cls: "wr-theme-chip-icon" }), "plus");
 		addChip.createSpan({ text: "새 테마" });
 		addChip.title = "새 테마를 만듭니다";
 		addChip.addEventListener("click", () => {
-			this.addingProfile = !this.addingProfile;
+			this.profileMode = this.profileMode === "add" ? "view" : "add";
 			this.display();
 		});
 
-		if (this.addingProfile) {
+		if (this.profileMode === "add") {
 			this.renderProfileCreate(el, active, refreshAfterChange);
 			return;
 		}
+		if (this.profileMode === "rename") {
+			this.renderProfileRename(el, active, refreshAfterChange);
+			return;
+		}
 
-		// 고른 테마 한 줄 — 이름 칸에 지금 이름이 들어 있어, 무엇을 고치는지 보인다.
-		let nameComp: TextComponent;
-		let renameBtn: ButtonComponent;
-		const rename = async (): Promise<void> => {
-			const name = nameComp.getValue().trim();
-			if (!name || name === active.name) return;
-			if (s.profiles.some((p) => p.name === name && p.id !== active.id)) {
-				new Notice("같은 이름의 테마가 이미 있습니다.");
-				return;
-			}
-			const before = active.name;
-			active.name = name;
-			new Notice(`테마 이름을 ‘${before}’ → ‘${name}’(으)로 바꿨습니다.`);
-			await refreshAfterChange();
-		};
+		// 지금 고른 테마 한 줄 — 이름을 크게 보여 주고, 그 테마에 할 수 있는 일(이름 바꾸기·삭제)을 옆에 둔다.
 		const edit = new Setting(el)
-			.setName(`‘${active.name}’ 테마 이름`)
-			.setDesc("고친 뒤 [이름 바꾸기]를 누르세요.")
-			.addText((text) => {
-				nameComp = text;
-				text.setValue(active.name).onChange((v) => {
-					const name = v.trim();
-					renameBtn.setDisabled(!name || name === active.name);
-				});
-				text.inputEl.addEventListener("keydown", (e) => {
-					if (e.key === "Enter") void rename();
-				});
-			})
+			.setName(`지금 고른 테마: ‘${active.name}’`)
+			.setDesc("아래 폴더 점수가 이 테마의 값입니다.")
 			.addButton((btn) => {
-				renameBtn = btn;
 				btn.setButtonText("이름 바꾸기")
-					.setTooltip(`‘${active.name}’ 테마의 이름을 왼쪽에 적은 이름으로 바꿉니다.`)
-					.setDisabled(true)
-					.onClick(() => void rename());
+					.setTooltip(`‘${active.name}’ 테마의 이름을 바꿉니다.`)
+					.onClick(() => {
+						this.profileMode = "rename";
+						this.display();
+					});
 			})
 			.addExtraButton((btn) => {
 				btn.setIcon("trash-2")
@@ -489,6 +471,63 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 					});
 			});
 		edit.settingEl.addClass("wr-theme-edit");
+	}
+
+	/** 「‘설교’ 테마의 이름 바꾸기」 줄 — 칸에 지금 이름을 채워 고르게 하고 [바꾸기]·[취소]. */
+	private renderProfileRename(
+		el: HTMLElement,
+		active: WeightProfile,
+		refreshAfterChange: () => Promise<void>,
+	): void {
+		const s = this.plugin.settings;
+		let nameComp: TextComponent;
+		const cancel = (): void => {
+			this.profileMode = "view";
+			this.display();
+		};
+		const rename = async (): Promise<void> => {
+			const name = nameComp.getValue().trim();
+			if (!name) {
+				new Notice("새 이름을 입력해주세요.");
+				return;
+			}
+			if (name === active.name) {
+				cancel();
+				return;
+			}
+			if (s.profiles.some((p) => p.name === name && p.id !== active.id)) {
+				new Notice("같은 이름의 테마가 이미 있습니다.");
+				return;
+			}
+			const before = active.name;
+			active.name = name;
+			this.profileMode = "view";
+			new Notice(`테마 이름을 ‘${before}’ → ‘${name}’(으)로 바꿨습니다.`);
+			await refreshAfterChange();
+		};
+		const row = new Setting(el)
+			.setName(`‘${active.name}’ 테마의 이름 바꾸기`)
+			.setDesc("폴더 점수는 그대로입니다.")
+			.addText((text) => {
+				nameComp = text;
+				text.setValue(active.name);
+				text.inputEl.addEventListener("keydown", (e) => {
+					if (e.key === "Enter") void rename();
+				});
+				window.setTimeout(() => {
+					text.inputEl.focus();
+					text.inputEl.select();
+				}, 0);
+			})
+			.addButton((btn) => {
+				btn.setButtonText("바꾸기")
+					.setCta()
+					.onClick(() => void rename());
+			})
+			.addButton((btn) => {
+				btn.setButtonText("취소").onClick(cancel);
+			});
+		row.settingEl.addClass("wr-theme-edit", "is-rename");
 	}
 
 	/** 「새 테마 만들기」 줄 — 지금 고른 테마의 점수를 복사해서 시작한다. */
@@ -518,7 +557,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				chatRole: src.chatRole,
 			});
 			s.activeProfileId = id; // 만든 테마를 바로 편집하도록 전환
-			this.addingProfile = false;
+			this.profileMode = "view";
 			new Notice(
 				`‘${name}’ 테마를 만들었습니다 (‘${src.name}’ 점수 복사). 아래에서 점수를 조정하세요.`,
 			);
@@ -544,7 +583,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			})
 			.addButton((btn) => {
 				btn.setButtonText("취소").onClick(() => {
-					this.addingProfile = false;
+					this.profileMode = "view";
 					this.display();
 				});
 			});
