@@ -1273,6 +1273,8 @@ export class RecallView extends ItemView {
 							openHit: (hit, pane) => this.openHit(hit, pane),
 							insertMode: this.host.settings.insertMode,
 							insertLink: (hit, alt) => this.insertLink(hit, alt),
+							openMap: (hit) =>
+								this.openRelatedMap(hit, null, state.queryTerms),
 						},
 						h,
 						state.queryTerms,
@@ -1447,6 +1449,8 @@ export class RecallView extends ItemView {
 					openHit: (hit, pane) => this.openHit(hit, pane),
 					insertMode: this.host.settings.insertMode,
 					insertLink: (hit, alt) => this.insertLink(hit, alt),
+					openMap: (hit) =>
+						this.openRelatedMap(hit, null, hit.trace?.matchedTerms ?? []),
 				},
 				h,
 				h.trace?.matchedTerms ?? [],

@@ -21,6 +21,8 @@ export interface PopupHost {
 	insertMode: InsertMode;
 	openHit(hit: HybridHit, pane: "split" | "tab"): Promise<void>;
 	insertLink(hit: HybridHit, altKey: boolean): void;
+	/** 이 노트를 기준으로 이어진 노트 지도를 연다(팝업은 닫힌 뒤 불린다). */
+	openMap(hit: HybridHit): void;
 }
 
 export class NotePopupModal extends Modal {
@@ -85,6 +87,15 @@ export class NotePopupModal extends Modal {
 		linkBtn.createSpan({ text: INSERT_LABEL[this.host.insertMode] });
 		linkBtn.addEventListener("click", (e) => {
 			this.host.insertLink(this.hit, e.altKey);
+		});
+		const mapBtn = actions.createEl("button", {
+			title: "이 노트와 이어진 노트를 한 화면에 펼쳐 타고 들어가며 봅니다",
+		});
+		setIcon(mapBtn.createSpan({ cls: "wr-btn-icon" }), "git-fork");
+		mapBtn.createSpan({ text: "지도로 보기" });
+		mapBtn.addEventListener("click", () => {
+			this.close();
+			this.host.openMap(this.hit);
 		});
 
 		// 본문
