@@ -342,6 +342,8 @@ describe("pickPreviewBlock", () => {
 		expect(pickPreviewBlock(note, [])).toBe("첫 문단입니다.");
 		const long = pickPreviewBlock("가".repeat(2000), []);
 		expect(long.length).toBe(701);
+		// 노트에 인용해 넣을 때는 자르지 않는다.
+		expect(pickPreviewBlock("가".repeat(2000), [], Infinity).length).toBe(2000);
 		expect(pickPreviewBlock("---\na: 1\n---\n", ["x"])).toBe("");
 	});
 });

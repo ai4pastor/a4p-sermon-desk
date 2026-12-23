@@ -56,8 +56,11 @@ export interface RelatedMapHost {
 	openNote(notePath: string, pane: "split" | "tab"): void;
 	/** 지금 링크가 들어갈 곳. 넣을 노트가 열려 있지 않으면 null. */
 	getInsertTarget(): MapInsertTarget | null;
-	/** 링크를 넣고 자리를 알린다. 넣었으면 true. */
-	insertLink(notePath: string): boolean;
+	/**
+	 * 지도가 닫힌 뒤 불린다 — 넣을 노트에서 자리를 보여 주고, 링크로 넣을지 콜아웃으로 넣을지 물은 뒤 넣는다.
+	 * spec: 콜아웃에 인용할 근거 문단을 고르는 데 쓴다. reopen: 지도로 돌아가기.
+	 */
+	insertLink(spec: MapNodeSpec, reopen: () => void): void;
 	/** 지도 창 글자 크기(%) — 바꾸면 설정에 저장된다. */
 	getFontScale(): ResultFontScale;
 	setFontScale(scale: ResultFontScale): void;
@@ -117,8 +120,9 @@ export class RelatedMapModal extends Modal {
 	private fontEl: HTMLElement | null = null;
 	private panesEl: HTMLElement | null = null;
 	private targetEl: HTMLElement | null = null;
-	/** 이 창에서 링크를 넣은 노트 — 카드를 다시 펼쳐도 단추에 표시가 남는다. */
-	private inserted = new Set<string>();
+	/** 링크를 넣으러 나갔다 돌아올 때 다시 펼칠 노트. */
+	private returnPath: string | null = null;
+	private scopeReady = false;
 	private closed = false;
 	private renderComponent = new Component();
 	/** 한눈에 보기의 잎(노트 경로 → 단추들) — 오른쪽에서 펼친 노트를 표시한다. */
@@ -143,27 +147,11 @@ export class RelatedMapModal extends Modal {
 	}
 
 	onOpen(): void {
+		// 링크를 넣으러 닫았다가 같은 창을 다시 열 수 있다 — 타고 들어간 자리(stack)는 그대로 둔다.
+		this.closed = false;
 		this.renderComponent.load();
 		this.modalEl.addClass("wr-popup", "wr-map");
-		// Esc 사다리 — 타고 들어간 중이면 한 칸 뒤로, 처음 화면에서만 닫기.
-		// 옵시디언은 같은 키에 먼저 등록된 처리기를 쓰고 Modal 기본(Esc = 닫기)이 먼저라,
-		// 우리 것을 맨 앞으로 옮긴다(내부 목록을 못 찾으면 기본 동작 그대로 = 닫기).
-		const escHandler = this.scope.register([], "Escape", (evt) => {
-			evt.preventDefault();
-			this.goBack();
-			return false;
-		});
-		const keys = (this.scope as unknown as { keys?: unknown[] }).keys;
-		if (Array.isArray(keys) && keys.remove) {
-			keys.remove(escHandler);
-			keys.unshift(escHandler);
-		}
-		this.scope.register(["Mod"], "[", (evt) => {
-			if (this.stack.length <= 2) return;
-			evt.preventDefault();
-			this.goBack();
-			return false;
-		});
+		if (!this.scopeReady) this.registerKeys();
 		window.addEventListener("mousedown", this.onMouseNav, { capture: true });
 		window.addEventListener("mouseup", this.onMouseNav, { capture: true });
 
@@ -183,6 +171,20 @@ export class RelatedMapModal extends Modal {
 		this.renderFontControl();
 		this.renderInsertTarget();
 
+		if (this.stack.length > 0) {
+			this.render();
+			const { left, right } = visiblePanes(this.stack);
+			for (const frame of [right, left]) {
+				const pane = frame ? this.panes.get(frame.id) : undefined;
+				const node = pane?.nodes.find((n) => n.spec.path === this.returnPath);
+				if (pane && node) {
+					this.setState(pane, node, "peek");
+					break;
+				}
+			}
+			return;
+		}
+
 		this.stack = [rootFrame(this.nextId++, this.center)];
 		pushFrame(
 			this.stack,
@@ -200,6 +202,30 @@ export class RelatedMapModal extends Modal {
 		const top = this.panes.get(this.stack[this.stack.length - 1].id);
 		const focus = top?.nodes.find((n) => n.spec.path === this.focusPath);
 		if (top && focus) this.setState(top, focus, "peek");
+	}
+
+	/** Esc · ⌘[ — 창을 다시 열어도 한 번만 등록한다. */
+	private registerKeys(): void {
+		this.scopeReady = true;
+		// Esc 사다리 — 타고 들어간 중이면 한 칸 뒤로, 처음 화면에서만 닫기.
+		// 옵시디언은 같은 키에 먼저 등록된 처리기를 쓰고 Modal 기본(Esc = 닫기)이 먼저라,
+		// 우리 것을 맨 앞으로 옮긴다(내부 목록을 못 찾으면 기본 동작 그대로 = 닫기).
+		const escHandler = this.scope.register([], "Escape", (evt) => {
+			evt.preventDefault();
+			this.goBack();
+			return false;
+		});
+		const keys = (this.scope as unknown as { keys?: unknown[] }).keys;
+		if (Array.isArray(keys) && keys.remove) {
+			keys.remove(escHandler);
+			keys.unshift(escHandler);
+		}
+		this.scope.register(["Mod"], "[", (evt) => {
+			if (this.stack.length <= 2) return;
+			evt.preventDefault();
+			this.goBack();
+			return false;
+		});
 	}
 
 	onClose(): void {
@@ -222,7 +248,7 @@ export class RelatedMapModal extends Modal {
 		if (evt.type === "mouseup" && evt.button === 3) this.goBack();
 	};
 
-	/** 머리말의 「링크가 들어갈 곳」 — 넣을 때마다 다시 그린다(커서가 넣은 링크 뒤로 옮겨 간다). */
+	/** 머리말의 「링크가 들어갈 곳」 — 누르기 전에 어느 노트 어디인지 미리 알려 준다. */
 	private renderInsertTarget(): void {
 		const el = this.targetEl;
 		if (!el) return;
@@ -233,11 +259,11 @@ export class RelatedMapModal extends Modal {
 		setIcon(icon, target ? "text-cursor-input" : "circle-slash");
 		if (!target) {
 			el.createSpan({
-				text: "링크를 넣을 노트가 열려 있지 않습니다 — 넣을 노트를 편집 화면에 연 뒤 지도를 다시 열어 주세요",
+				text: "[노트에 넣기]를 쓸 노트가 열려 있지 않습니다 — 넣을 노트를 편집 화면에 연 뒤 지도를 다시 열어 주세요",
 			});
 			return;
 		}
-		el.createSpan({ cls: "wr-map-target-label", text: "링크가 들어갈 곳" });
+		el.createSpan({ cls: "wr-map-target-label", text: "[노트에 넣기]가 들어갈 곳" });
 		el.createSpan({ cls: "wr-map-target-note", text: target.noteName });
 		el.createSpan({
 			cls: "wr-map-target-place",
@@ -656,25 +682,18 @@ export class RelatedMapModal extends Modal {
 			this.close();
 			this.host.openNote(node.spec.path, "split");
 		});
-		const linkBtn = tools.createEl("button");
-		const markLink = (): void => {
-			const done = this.inserted.has(node.spec.path);
-			linkBtn.setText(done ? "✓ 넣음" : "링크 삽입");
-			linkBtn.toggleClass("is-done", done);
-			linkBtn.title = done
-				? "넣었습니다 — 한 번 더 누르면 또 넣습니다"
-				: "머리말의 「링크가 들어갈 곳」에 이 노트의 링크를 넣습니다";
-		};
-		markLink();
+		const linkBtn = tools.createEl("button", { text: "노트에 넣기" });
+		linkBtn.title =
+			"지도를 닫고 넣을 노트에서 자리를 보여 준 뒤, 링크로 넣을지 콜아웃으로 넣을지 물어보고 넣습니다";
 		if (this.host.getInsertTarget() === null) {
 			linkBtn.disabled = true;
-			linkBtn.title = "링크를 넣을 노트가 열려 있지 않습니다";
+			linkBtn.title = "넣을 노트가 열려 있지 않습니다";
 		}
 		linkBtn.addEventListener("click", () => {
-			if (!this.host.insertLink(node.spec.path)) return;
-			this.inserted.add(node.spec.path);
-			markLink();
-			this.renderInsertTarget();
+			const notePath = node.spec.path;
+			this.returnPath = notePath;
+			this.close();
+			this.host.insertLink(node.spec, () => this.open());
 		});
 
 		const md = node.bodyEl.createDiv({ cls: "wr-map-md wr-md" });

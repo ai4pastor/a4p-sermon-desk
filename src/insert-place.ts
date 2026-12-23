@@ -39,11 +39,13 @@ export function frontmatterEndLine(doc: DocLines): number {
 /**
  * 선택(from~to)이 있으면 그 끝 — 선택한 글은 덮어쓰지 않는다(줄바꿈까지 선택했으면 앞 줄 끝).
  * 커서가 속성 칸 안이거나 노트를 연 뒤 한 번도 누르지 않았으면(본문 첫 줄 맨 앞) 노트 맨 끝 새 줄.
+ * moved: 사용자가 방금 커서를 직접 옮겼다 — 본문 첫 줄 맨 앞이어도 그 자리에 넣는다.
  */
 export function pickInsertPlace(
 	doc: DocLines,
 	from: DocPos,
 	to: DocPos,
+	moved = false,
 ): InsertPlace {
 	const selected = from.line !== to.line || from.ch !== to.ch;
 	let pos = to;
@@ -54,7 +56,8 @@ export function pickInsertPlace(
 
 	// 옵시디언은 새로 연 노트의 커서를 본문 첫 줄 맨 앞(속성 칸 바로 아래, 속성 칸이 없으면 0:0)에 둔다.
 	const fmEnd = frontmatterEndLine(doc);
-	const untouched = !selected && pos.line === fmEnd + 1 && pos.ch === 0;
+	const untouched =
+		!moved && !selected && pos.line === fmEnd + 1 && pos.ch === 0;
 	if (untouched || pos.line <= fmEnd) {
 		const last = Math.max(0, doc.lineCount() - 1);
 		const lastText = doc.getLine(last);

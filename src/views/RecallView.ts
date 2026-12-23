@@ -27,9 +27,9 @@ import {
 	isPathExcluded,
 	makeWeightResolver,
 } from "../settings";
-import { findRelated, type RelatedGroup } from "../related";
+import { findRelated, pickPreviewBlock, type RelatedGroup } from "../related";
 import { buildCallout, calloutAlias, effectiveInsertMode } from "../insert";
-import { pickInsertPlace } from "../insert-place";
+import { pickInsertPlace, type InsertPlace } from "../insert-place";
 import { stripTagPrefix } from "../markdown-text";
 import { paragraphAround } from "../paragraph";
 import { preloadMorpheme, tokenize } from "../morpheme";
@@ -61,6 +61,7 @@ import { renderChatPanel, unmountChatPanel } from "./ChatPanel";
 import { AnswerPopupModal } from "./AnswerPopupModal";
 import { NotePopupModal } from "./NotePopupModal";
 import { RelatedMapModal, type MapInsertTarget } from "./RelatedMapModal";
+import { InsertConfirmBar } from "./InsertConfirmBar";
 import type { MapNodeSpec } from "../related-map";
 import {
 	MAX_CHUNKS_PER_NOTE,
@@ -141,6 +142,8 @@ export class RecallView extends ItemView {
 	private statusRowEl: HTMLElement | null = null;
 	private mountEl: HTMLElement | null = null;
 	private currentTrackedPath: string | null = null;
+	/** 지도에서 링크를 넣으려고 노트에 띄운 확인 띠(한 번에 하나). */
+	private insertBar: InsertConfirmBar | null = null;
 	private selectionPollId: number | null = null;
 	private lastSelection = "";
 	private expandedChunkIds = new Set<number>();
@@ -371,6 +374,7 @@ export class RecallView extends ItemView {
 
 	async onClose(): Promise<void> {
 		this.debouncedRefresh.cancel();
+		this.insertBar?.dismiss();
 		if (this.selectionPollId !== null) {
 			window.clearInterval(this.selectionPollId);
 			this.selectionPollId = null;
@@ -1667,8 +1671,8 @@ export class RecallView extends ItemView {
 				openNote: (notePath, pane) =>
 					void this.openHit(this.pathHit(notePath), pane),
 				getInsertTarget: () => this.mapInsertTarget(insertView),
-				insertLink: (notePath) =>
-					this.insertLinkFromMap(insertView, notePath),
+				insertLink: (spec, reopen) =>
+					this.confirmInsertFromMap(insertView, spec, reopen),
 				getFontScale: () => this.host.settings.mapFontScale,
 				setFontScale: (scale) => {
 					this.host.settings.mapFontScale = scale;
@@ -1870,33 +1874,91 @@ export class RecallView extends ItemView {
 		};
 	}
 
-	/** 지도의 [링크 삽입] — 넣은 자리를 알림으로 알려 준다. 넣었으면 true. */
-	private insertLinkFromMap(view: MarkdownView | null, notePath: string): boolean {
+	/**
+	 * 지도의 [노트에 넣기] — 지도가 닫힌 뒤, 넣을 노트를 앞으로 가져와 자리를 보여 주고
+	 * 작은 띠로 「여기에 넣을까요?」(링크 | 콜아웃)를 물은 다음 넣는다. 끝나면 띠에서 지도로 돌아갈 수 있다.
+	 */
+	private confirmInsertFromMap(
+		view: MarkdownView | null,
+		spec: MapNodeSpec,
+		reopen: () => void,
+	): void {
+		const notePath = spec.path;
 		if (!view?.file) {
 			new Notice("A4P Sermon Desk: 링크를 넣을 노트가 열려 있지 않습니다");
-			return false;
+			return;
 		}
+		this.insertBar?.dismiss();
+		const targetPath = view.file.path;
 		const { editor } = view;
-		const place = pickInsertPlace(
-			editor,
-			editor.getCursor("from"),
-			editor.getCursor("to"),
-		);
-		const text = place.prefix + this.buildWikilink(this.pathHit(notePath));
-		editor.replaceRange(text, place.pos);
-		// 커서를 넣은 링크 뒤로 — 이어서 넣으면 그 뒤에 붙는다.
-		const tail = text.slice(text.lastIndexOf("\n") + 1);
-		editor.setCursor(
-			place.prefix === "\n"
-				? { line: place.pos.line + 1, ch: tail.length }
-				: { line: place.pos.line, ch: place.pos.ch + text.length },
-		);
-		new Notice(
-			place.atEnd
-				? `A4P Sermon Desk: 「${view.file.basename}」 맨 끝(${place.lineNo}번째 줄)에 링크를 넣었습니다`
-				: `A4P Sermon Desk: 「${view.file.basename}」 ${place.lineNo}번째 줄에 링크를 넣었습니다`,
-		);
-		return true;
+		const placeNow = (moved: boolean): InsertPlace =>
+			pickInsertPlace(
+				editor,
+				editor.getCursor("from"),
+				editor.getCursor("to"),
+				moved,
+			);
+		this.app.workspace.setActiveLeaf(view.leaf, { focus: true });
+		// 커서·선택은 건드리지 않고 화면만 그 자리로 옮긴다.
+		const first = placeNow(false).pos;
+		editor.scrollIntoView({ from: first, to: first }, true);
+		const name =
+			notePath.replace(/\.md$/, "").split("/").pop() ?? notePath;
+		const bar = new InsertConfirmBar({
+			view,
+			linkName: name,
+			getPlace: placeNow,
+			preferred: this.host.settings.insertMode,
+			insert: async (place, mode) => {
+				const link = this.buildWikilink(this.pathHit(notePath));
+				let text = place.prefix + link;
+				let lineNo = place.lineNo;
+				if (mode === "callout") {
+					// 콜아웃은 블록 — 자기 줄에서 시작하고, 뒤 글이 인용에 흡수되지 않게 줄을 끊는다.
+					const quote = await this.mapQuoteText(spec);
+					const line = editor.getLine(place.pos.line);
+					const lead = line.slice(0, place.pos.ch).trim() ? "\n" : "";
+					const trail = line.slice(place.pos.ch).trim() ? "\n" : "";
+					text = lead + buildCallout(link, quote) + trail;
+					lineNo = place.pos.line + 1 + (lead ? 1 : 0);
+				}
+				// 띠가 떠 있는 동안 그 칸에서 다른 노트를 열었으면 넣지 않는다.
+				if (view.file?.path !== targetPath) {
+					new Notice("A4P Sermon Desk: 넣을 노트가 바뀌어 넣지 않았습니다");
+					return null;
+				}
+				editor.replaceRange(text, place.pos);
+				// 커서를 넣은 글 뒤로 — 이어서 넣으면 그 뒤에 붙는다.
+				const lines = text.split("\n");
+				const last = lines[lines.length - 1];
+				editor.setCursor({
+					line: place.pos.line + lines.length - 1,
+					ch: lines.length === 1 ? place.pos.ch + last.length : last.length,
+				});
+				return lineNo;
+			},
+			backToMap: reopen,
+			onDismiss: () => {
+				if (this.insertBar === bar) this.insertBar = null;
+			},
+		});
+		this.insertBar = bar;
+	}
+
+	/** 콜아웃에 인용할 글 — 지도 카드가 미리보기로 보여 준 근거 문단(검색에 걸린 청크, 없으면 근거가 가장 많이 든 문단). */
+	private async mapQuoteText(spec: MapNodeSpec): Promise<string> {
+		if (spec.peekText) return stripTagPrefix(spec.peekText);
+		const file = this.app.vault.getAbstractFileByPath(spec.path);
+		if (!(file instanceof TFile)) return "";
+		try {
+			return pickPreviewBlock(
+				await this.app.vault.cachedRead(file),
+				spec.terms,
+				Infinity,
+			);
+		} catch {
+			return "";
+		}
 	}
 
 	private handleDragLink(e: DragEvent, hit: HybridHit): void {

@@ -368,8 +368,13 @@ const PREVIEW_MAX_CHARS = 700;
  * 「지도」 미리보기 — 노트 본문에서 근거(terms)가 가장 많이 든 문단 하나를 고른다.
  * 속성(frontmatter)은 빼고, 빈 줄로 나눈 덩어리 단위. 고른 것이 제목 줄뿐이면 다음 덩어리를 붙인다.
  * 근거가 본문에 없으면(속성에만 있는 구절 등) 첫 문단.
+ * maxChars: 미리보기는 700자에서 자른다 — 노트에 인용해 넣을 때는 Infinity로 문단 전체.
  */
-export function pickPreviewBlock(markdown: string, terms: string[]): string {
+export function pickPreviewBlock(
+	markdown: string,
+	terms: string[],
+	maxChars = PREVIEW_MAX_CHARS,
+): string {
 	const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 	const blocks = body
 		.split(/\r?\n\s*\r?\n/)
@@ -402,7 +407,5 @@ export function pickPreviewBlock(markdown: string, terms: string[]): string {
 	if (isHeadingOnly(text) && best + 1 < blocks.length) {
 		text += `\n\n${blocks[best + 1]}`;
 	}
-	return text.length > PREVIEW_MAX_CHARS
-		? `${text.slice(0, PREVIEW_MAX_CHARS)}…`
-		: text;
+	return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
 }

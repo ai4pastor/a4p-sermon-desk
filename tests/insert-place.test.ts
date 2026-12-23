@@ -67,6 +67,12 @@ describe("pickInsertPlace", () => {
 		expect(pickInsertPlace(doc("# 제목\n본문"), at(0, 0), at(0, 0)).atEnd).toBe(true);
 	});
 
+	it("사용자가 방금 직접 옮긴 커서(moved)는 본문 첫 줄 맨 앞이어도 그 자리 — 속성 칸은 여전히 맨 끝", () => {
+		const p = pickInsertPlace(doc(NOTE), at(4, 0), at(4, 0), true);
+		expect(p).toMatchObject({ atEnd: false, pos: at(4, 0) });
+		expect(pickInsertPlace(doc(NOTE), at(2, 0), at(2, 0), true).atEnd).toBe(true);
+	});
+
 	it("커서가 속성 칸 안이면 노트 맨 끝 — 닫는 줄 포함", () => {
 		for (const line of [1, 2, 3]) {
 			expect(pickInsertPlace(doc(NOTE), at(line, 2), at(line, 2)).atEnd).toBe(true);

@@ -1010,6 +1010,86 @@ export const WR_STYLES = `
 	flex: 0 0 auto;
 	zoom: var(--wr-map-zoom, 1);
 }
+/* ── 지도에서 [링크 삽입] → 넣을 노트의 그 자리에 뜨는 확인 띠(InsertConfirmBar) ──
+   창의 body에 붙는다(.wr-root 밖) — 좌표는 화면 기준(fixed)으로 스크립트가 넣는다 */
+.wr-insert-bar {
+	position: fixed;
+	z-index: var(--layer-popover);
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	/* 오른쪽 가장자리 가까이에서도 좁아지지 않게 — 내용 너비를 그대로 쓰고 스크립트가 안쪽으로 당긴다 */
+	width: max-content;
+	max-width: min(560px, calc(100vw - 32px));
+	padding: 8px 10px 8px 12px;
+	border: 1px solid var(--interactive-accent);
+	border-radius: 10px;
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+}
+.wr-insert-bar.is-done {
+	border-color: var(--text-success);
+}
+.wr-insert-bar-icon {
+	display: inline-flex;
+	flex: 0 0 auto;
+	color: var(--text-accent);
+}
+.wr-insert-bar.is-done .wr-insert-bar-icon {
+	color: var(--text-success);
+}
+.wr-insert-bar-icon svg {
+	width: 16px;
+	height: 16px;
+}
+.wr-insert-bar-text {
+	min-width: 0;
+}
+.wr-insert-bar-ask {
+	font-weight: 600;
+}
+.wr-insert-bar-name {
+	padding: 1px 6px;
+	border-radius: 4px;
+	background: var(--background-modifier-hover);
+}
+.wr-insert-bar-place {
+	margin-top: 2px;
+	font-size: var(--font-ui-smaller);
+}
+.wr-insert-bar-hint {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+.wr-insert-bar-btns {
+	display: inline-flex;
+	flex: 0 0 auto;
+	gap: 6px;
+}
+.wr-insert-bar-btns button {
+	height: auto;
+	padding: 4px 12px;
+	font-size: var(--font-ui-small);
+	cursor: pointer;
+}
+/* 넣을 자리 표시 — 깜박이는 굵은 세로줄 */
+.wr-insert-mark {
+	position: fixed;
+	z-index: var(--layer-popover);
+	width: 3px;
+	border-radius: 2px;
+	background: var(--interactive-accent);
+	box-shadow: 0 0 0 3px rgba(var(--interactive-accent-rgb, 124, 58, 237), 0.25);
+	pointer-events: none;
+	animation: wr-insert-mark-pulse 1s ease-in-out infinite;
+}
+@keyframes wr-insert-mark-pulse {
+	50% {
+		opacity: 0.35;
+	}
+}
 /* 머리말의 「링크가 들어갈 곳」 — 지도 창이 화면을 덮어 넣은 자리가 안 보이므로 글로 알려 준다 */
 .wr-map-target {
 	display: flex;
@@ -1393,11 +1473,6 @@ export const WR_STYLES = `
 .wr-map .wr-map-tools button:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
-}
-.wr-map .wr-map-tools button.is-done {
-	border-color: var(--text-success);
-	color: var(--text-success);
-	font-weight: 600;
 }
 .wr-map .wr-map-tools button:disabled {
 	opacity: 0.45;
