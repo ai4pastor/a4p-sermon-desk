@@ -7,7 +7,12 @@ vi.mock("obsidian", () => {
 		extension = "md";
 		stat = { mtime: 0, size: 0 };
 	}
-	return { App: class {}, TFile, getAllTags: () => [] };
+	return {
+		App: class {},
+		TFile,
+		// 볼트 대역이 캐시에 넣어 둔 태그를 그대로 돌려준다
+		getAllTags: (cache: { __tags?: string[] } | null) => cache?.__tags ?? [],
+	};
 });
 
 const tok = vi.hoisted(() => ({ calls: [] as string[] }));
@@ -37,6 +42,8 @@ function fakeVault() {
 	const files = new Map<string, { file: TFile; content: string }>();
 	/** cachedRead로 본문을 읽은 경로(차례대로). */
 	const reads: string[] = [];
+	/** 경로 → 태그(#까지) — setTags로 바꾼다. */
+	const tags = new Map<string, string[]>();
 	let clock = 1;
 	const app = {
 		vault: {
@@ -47,7 +54,9 @@ function fakeVault() {
 				return files.get(f.path)?.content ?? "";
 			},
 		},
-		metadataCache: { getFileCache: () => null },
+		metadataCache: {
+			getFileCache: (f: TFile) => ({ __tags: tags.get(f.path) ?? [] }),
+		},
 	} as unknown as App;
 	return {
 		app,
@@ -61,6 +70,12 @@ function fakeVault() {
 		},
 		remove(path: string) {
 			files.delete(path);
+		},
+		/** 태그를 바꾼다(속성 수정처럼 수정 시각도 바뀐다). */
+		setTags(path: string, list: string[]) {
+			tags.set(path, list);
+			const cur = files.get(path);
+			if (cur) cur.file.stat = { ...cur.file.stat, mtime: ++clock };
 		},
 	};
 }
@@ -352,6 +367,68 @@ describe("runIndex — 조용한 자동 반영은 보호 단어가 바뀌어 있
 		});
 		expect(done.skipped).toBeUndefined();
 		expect(done).toMatchObject({ updated: 1, reusedChunks: 2 });
+		m.close();
+	});
+});
+
+describe("runIndex — 태그만 바뀐 노트", () => {
+	it("임베딩은 물려받고 어휘 토큰만 새 태그로 다시 만든다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.setTags("s/a.md", ["#은혜"]);
+		await runIndex(v.app, m.db, settings);
+		embedAll(m);
+		const before = chunkRows(m, "s/a.md");
+		expect(before.map((c) => c.text)).toEqual([
+			"[태그: 은혜] 첫째 문단 글",
+			"[태그: 은혜] 둘째 문단 글",
+			"[태그: 은혜] 셋째 문단 글",
+		]);
+		const vecOf = (id: number) =>
+			m.db.exec("SELECT vector FROM embeddings WHERE chunk_id = ?", [id])[0]
+				.values[0][0];
+		const vecsBefore = before.map((c) => vecOf(c.id));
+
+		// 태그 하나를 더하고, 둘째 문단은 글도 고친다
+		v.write("s/a.md", NOTE.replace("둘째 문단 글", "둘째 문단을 고친 글"));
+		v.setTags("s/a.md", ["#은혜", "#믿음"]);
+		tok.calls = [];
+		const r = await runIndex(v.app, m.db, settings);
+		expect(r).toMatchObject({ updated: 1, chunks: 3, reusedChunks: 0, embeddingKept: 2 });
+		// 어휘 토큰은 세 문단 모두 새 태그로 다시 만든다
+		expect(tok.calls).toHaveLength(3);
+		expect(tok.calls[0]).toBe("하나\n[태그: 은혜, 믿음] 첫째 문단 글");
+		const after = chunkRows(m, "s/a.md");
+		expect(after.map((c) => c.text)).toEqual([
+			"[태그: 은혜, 믿음] 첫째 문단 글",
+			"[태그: 은혜, 믿음] 둘째 문단을 고친 글",
+			"[태그: 은혜, 믿음] 셋째 문단 글",
+		]);
+		// 글이 그대로인 두 문단은 임베딩을 그대로 물려받고, 글을 고친 문단만 임베딩이 필요하다
+		expect(after.map((c) => c.embedded)).toEqual([true, false, true]);
+		expect(vecOf(after[0].id)).toEqual(vecsBefore[0]);
+		expect(vecOf(after[2].id)).toEqual(vecsBefore[2]);
+		expect(getMissingChunks(m.db, EMBEDDING_MODEL).map((c) => c.id)).toEqual([
+			after[1].id,
+		]);
+		expect(
+			Number(m.db.exec("SELECT COUNT(*) FROM embeddings")[0].values[0][0]),
+		).toBe(2);
+		m.close();
+	});
+
+	it("태그를 모두 지워도(접두가 없어져도) 글이 같으면 임베딩을 물려받는다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.setTags("s/a.md", ["#은혜"]);
+		await runIndex(v.app, m.db, settings);
+		embedAll(m);
+		v.setTags("s/a.md", []);
+		const r = await runIndex(v.app, m.db, settings);
+		expect(r).toMatchObject({ updated: 1, reusedChunks: 0, embeddingKept: 3 });
+		expect(chunkRows(m, "s/a.md").map((c) => c.embedded)).toEqual([true, true, true]);
 		m.close();
 	});
 });

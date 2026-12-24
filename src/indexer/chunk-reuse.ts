@@ -5,22 +5,36 @@
 // 머리글과 글이 글자 그대로 같은 청크는 형태소 토큰·임베딩이 달라질 까닭이 없으므로
 // (임베딩 입력 = 머리글 + 글, 토큰 입력도 같다) 옛 청크의 것을 새 청크로 옮겨 온다.
 import type { Database } from "sql.js";
+import { stripTagPrefix } from "../markdown-text";
 
 /** 머리글 + 글이 같으면 같은 청크 — 임베딩·토큰 입력과 같은 재료. */
 export function chunkKey(heading: string | null, text: string): string {
 	return `${heading ?? ""}\u0000${text}`;
 }
 
+export interface OldChunks {
+	/** 머리글 + (태그 접두 포함) 글 → 옛 청크 id들. */
+	byKey: Map<string, number[]>;
+	/** 머리글 + 태그 접두를 뗀 글 → 옛 청크 id들 — 태그만 바뀐 문단을 알아본다. */
+	byBody: Map<string, number[]>;
+	/** 이미 물려준 옛 청크 — 한 번 쓴 것은 다시 주지 않는다. */
+	used: Set<number>;
+	ids: number[];
+}
+
 /**
  * 노트의 지금 청크를 key → id 목록으로 모은다(같은 글이 여러 번 나오면 차례대로).
  * 호출자는 새 청크를 넣으며 takeOldChunk로 하나씩 꺼내 쓰고, 끝나면 ids 전체를 지운다.
  */
-export function collectOldChunks(
-	db: Database,
-	notePath: string,
-): { byKey: Map<string, number[]>; ids: number[] } {
+export function collectOldChunks(db: Database, notePath: string): OldChunks {
 	const byKey = new Map<string, number[]>();
+	const byBody = new Map<string, number[]>();
 	const ids: number[] = [];
+	const push = (map: Map<string, number[]>, key: string, id: number) => {
+		const list = map.get(key);
+		if (list) list.push(id);
+		else map.set(key, [id]);
+	};
 	const stmt = db.prepare(
 		"SELECT id, heading, text FROM chunks WHERE note_path = ? ORDER BY ord, id",
 	);
@@ -33,26 +47,65 @@ export function collectOldChunks(
 				string,
 			];
 			ids.push(id);
-			const key = chunkKey(heading, text);
-			const list = byKey.get(key);
-			if (list) list.push(id);
-			else byKey.set(key, [id]);
+			push(byKey, chunkKey(heading, text), id);
+			push(byBody, chunkKey(heading, stripTagPrefix(text)), id);
 		}
 	} finally {
 		stmt.free();
 	}
-	return { byKey, ids };
+	return { byKey, byBody, used: new Set(), ids };
+}
+
+function takeFrom(
+	old: OldChunks,
+	map: Map<string, number[]>,
+	key: string,
+): number | null {
+	const list = map.get(key);
+	if (!list) return null;
+	while (list.length > 0) {
+		const id = list.shift() as number;
+		if (old.used.has(id)) continue;
+		old.used.add(id);
+		return id;
+	}
+	return null;
 }
 
 /** 같은 글의 옛 청크 id를 하나 꺼낸다(없으면 null) — 한 번 쓴 것은 다시 주지 않는다. */
 export function takeOldChunk(
-	byKey: Map<string, number[]>,
+	old: OldChunks,
 	heading: string | null,
 	text: string,
 ): number | null {
-	const list = byKey.get(chunkKey(heading, text));
-	if (!list || list.length === 0) return null;
-	return list.shift() ?? null;
+	return takeFrom(old, old.byKey, chunkKey(heading, text));
+}
+
+/**
+ * 태그만 바뀐 문단의 옛 청크 — 머리글과 (태그 접두를 뺀) 글은 같고 접두만 다르다.
+ * 이런 문단은 임베딩만 물려받고 어휘 토큰은 새 태그로 다시 만든다(성현님 2026-12-24 결정:
+ * 태그를 일괄로 고칠 때마다 그 노트들의 문단 전체를 다시 임베딩하지 않는다 — 의미 검색의 벡터에는
+ * 새 태그가 반영되지 않지만 어휘·태그 검색에는 반영된다).
+ */
+export function takeOldChunkByBody(
+	old: OldChunks,
+	heading: string | null,
+	body: string,
+): number | null {
+	return takeFrom(old, old.byBody, chunkKey(heading, body));
+}
+
+/** 옛 청크의 임베딩만 새 청크로 복사한다. @returns 옮긴 임베딩이 있었으면 true. */
+export function copyEmbedding(
+	db: Database,
+	oldId: number,
+	newId: number,
+): boolean {
+	db.run(
+		"INSERT OR REPLACE INTO embeddings(chunk_id, model, dim, vector) SELECT ?, model, dim, vector FROM embeddings WHERE chunk_id = ?",
+		[newId, oldId],
+	);
+	return db.getRowsModified() > 0;
 }
 
 /**

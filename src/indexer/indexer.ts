@@ -26,8 +26,10 @@ import { deleteNoteRows } from "./note-rows";
 import {
 	collectOldChunks,
 	copyChunkData,
+	copyEmbedding,
 	deleteChunksById,
 	takeOldChunk,
+	takeOldChunkByBody,
 } from "./chunk-reuse";
 
 /**
@@ -80,6 +82,8 @@ export interface IndexResult {
 	chunks: number;
 	/** 그중 글이 그대로라 옛 청크의 형태소 토큰·임베딩을 물려받은 수(분석·API 비용 0). */
 	reusedChunks: number;
+	/** 그중 태그만 바뀌어 임베딩은 물려받고 어휘 토큰만 다시 만든 수(API 비용 0). */
+	embeddingKept: number;
 	/** 색인 DB에 실제로 바뀐 것이 있는지 — false면 호출자가 큰 index.db를 다시 쓰지 않아도 된다. */
 	changedDb: boolean;
 	/**
@@ -132,6 +136,7 @@ function skippedResult(
 		unchanged,
 		chunks: 0,
 		reusedChunks: 0,
+		embeddingKept: 0,
 		changedDb: false,
 		deferred: 0,
 		skipped,
@@ -248,7 +253,7 @@ export async function runIndex(
 			const parsed = await parseFile(app, file, indexLexicons);
 			const prefix = tagPrefixOf(parsed.tags);
 			const old = updatedNow.has(rec.path)
-				? collectOldChunks(db, rec.path).byKey
+				? collectOldChunks(db, rec.path)
 				: null;
 			let own = 0;
 			for (const chunk of chunkBody(parsed.body)) {
@@ -343,6 +348,7 @@ export async function runIndex(
 
 		let totalChunks = 0;
 		let reusedChunks = 0;
+		let embeddingKept = 0;
 		let lastChunkYield = performance.now();
 		for (let i = 0; i < toIndex.length; i++) {
 			const rec = toIndex[i];
@@ -403,12 +409,19 @@ export async function runIndex(
 
 				// 글이 그대로인 청크 — 옛 청크의 토큰·임베딩을 옮겨 온다(분석·API 비용 0).
 				const oldId = old
-					? takeOldChunk(old.byKey, chunk.heading, chunkText)
+					? takeOldChunk(old, chunk.heading, chunkText)
 					: null;
 				if (oldId !== null && copyChunkData(db, oldId, chunkId)) {
 					reusedChunks++;
 					totalChunks++;
 					continue;
+				}
+				// 태그만 바뀐 문단 — 임베딩은 물려받고, 어휘 토큰은 아래에서 새 태그로 다시 만든다.
+				if (old && oldId === null) {
+					const sameBody = takeOldChunkByBody(old, chunk.heading, chunk.text);
+					if (sameBody !== null && copyEmbedding(db, sameBody, chunkId)) {
+						embeddingKept++;
+					}
 				}
 
 				t = performance.now();
@@ -528,6 +541,7 @@ export async function runIndex(
 			unchanged: unchangedRecs.length,
 			chunks: totalChunks,
 			reusedChunks,
+			embeddingKept,
 			deferred,
 			changedDb:
 				full ||
