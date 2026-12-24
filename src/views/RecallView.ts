@@ -219,6 +219,10 @@ export class RecallView extends ItemView {
 	private historyChipEl: HTMLButtonElement | null = null;
 	/** [노트 열기 →]로 띄운 칸 — 다음 결과도 이 칸에서 연다(누를 때마다 화면을 더 쪼개지 않게). */
 	private resultLeaf: WorkspaceLeaf | null = null;
+	/** 그 칸에 마지막으로 연 결과 노트 — 칸이 지금도 이 노트를 보여 줄 때만 다시 쓴다(그 칸에 원고를 열어 쓰고 있으면 덮지 않는다). */
+	private resultLeafPath: string | null = null;
+	/** 열려 있는 「답변 크게 보기」 창 — 그 위의 근거 팝업에서 넣을 때 함께 닫는다. */
+	private answerPopup: AnswerPopupModal | null = null;
 	/** 렉시콘별 동의어 어간 인덱스 — synonyms 객체 참조가 바뀔 때만 재계산. */
 	private synonymIndexes = new Map<
 		string,
@@ -392,6 +396,7 @@ export class RecallView extends ItemView {
 				// 패널 자신이나 다른 사이드바 칸으로 초점이 간 것은 검색할 일이 아니다 — 예전에는 편집기와
 				// 패널을 오갈 때마다 같은 문단을 2.5초 뒤 통째로 다시 찾았다.
 				if (!(leaf?.view instanceof MarkdownView)) return;
+				this.trackNote(leaf);
 				if (this.sameAsLastRun()) return;
 				this.scheduleRefresh();
 			}),
@@ -413,6 +418,10 @@ export class RecallView extends ItemView {
 				this.checkSelection();
 			}, SELECTION_POLL_MS),
 		);
+
+		// 패널을 막 열었을 때도 [링크 삽입]이 갈 곳을 안다 — 마지막으로 보던 노트.
+		const recent = this.app.workspace.getMostRecentLeaf();
+		if (recent) this.trackNote(recent);
 
 		this.updateAutoSearchUI();
 	}
@@ -454,6 +463,23 @@ export class RecallView extends ItemView {
 		}
 	}
 
+	/**
+	 * [링크 삽입]이 들어갈 노트(패널이 따라가는 노트)를 지금 누른 노트로 바꾼다 — 자동 검색을 꺼 두었어도.
+	 * 검색 결과·핀으로 떠 있는 노트, [노트 열기 →]로 방금 띄운 노트(읽으려고 연 것)는 따라가지 않는다.
+	 * (예전에는 검색을 한 번도 하지 않았거나 자동 검색이 꺼져 있으면 따라가는 노트가 비어 있었다.)
+	 */
+	private trackNote(leaf: WorkspaceLeaf): void {
+		if (!(leaf.view instanceof MarkdownView) || !leaf.view.file) return;
+		if (leaf === this.resultLeaf) return;
+		const path = leaf.view.file.path;
+		const nfc = normalizePath(path).normalize("NFC");
+		if (this.suppressAutoRefreshPath === nfc) return;
+		const same = (p: string) => normalizePath(p).normalize("NFC") === nfc;
+		if (this.allHitPaths().some(same)) return;
+		if (this.pinnedHits.some((h) => same(h.notePath))) return;
+		this.currentTrackedPath = path;
+	}
+
 	private scheduleRefresh(): void {
 		if (!this.host.settings.autoSearch) return;
 		if (this.paused) return;
@@ -491,6 +517,7 @@ export class RecallView extends ItemView {
 		text: string,
 		file: TFile,
 		mode: "selection" | "paragraph" = "selection",
+		keepTracked = false,
 	): void {
 		this.lastQueryCtx = { text, mode, filePath: file.path };
 		// 기다리던 자동 검색은 거둔다 — 짧은 선택(2~9자)으로 직접 찾은 결과를 2.5초 뒤 자동 검색이
@@ -500,6 +527,7 @@ export class RecallView extends ItemView {
 			manual: true,
 			query: { text, mode },
 			file,
+			keepTracked,
 		});
 	}
 
@@ -550,10 +578,19 @@ export class RecallView extends ItemView {
 							return;
 						}
 						this.setViewMode("search");
+						// 그 노트가 지금 닫혀 있으면 넣을 노트는 그대로 둔다(결과만 다시 본다).
+						const open = this.app.workspace
+							.getLeavesOfType("markdown")
+							.some(
+								(l) =>
+									l.view instanceof MarkdownView &&
+									l.view.file?.path === h.filePath,
+							);
 						this.searchWithText(
 							h.text,
 							file,
 							h.mode === "paragraph" ? "paragraph" : "selection",
+							!open,
 						);
 					}),
 			);
@@ -943,6 +980,7 @@ export class RecallView extends ItemView {
 	}
 
 	private clearList(): void {
+		this.lastRunKey = null;
 		if (this.mountEl) unmountHitList(this.mountEl);
 		this.summaryEl?.addClass("wr-hidden");
 	}
@@ -1002,7 +1040,13 @@ export class RecallView extends ItemView {
 	}
 
 	private async refresh(
-		opts: { manual?: boolean; query?: QueryContext; file?: TFile } = {},
+		opts: {
+			manual?: boolean;
+			query?: QueryContext;
+			file?: TFile;
+			/** 「최근」에서 닫힌 노트의 검색을 다시 볼 때 — 넣을 노트(따라가는 노트)는 바꾸지 않는다. */
+			keepTracked?: boolean;
+		} = {},
 	): Promise<void> {
 		const gen = ++this.refreshGen;
 		let db = this.host.db;
@@ -1045,7 +1089,7 @@ export class RecallView extends ItemView {
 			);
 			if (inResult || inPinned) return;
 		}
-		this.currentTrackedPath = file.path;
+		if (!opts.keepTracked) this.currentTrackedPath = file.path;
 
 		const ctx = opts.query ?? this.resolveQuery();
 		if (!ctx) {
@@ -1062,7 +1106,9 @@ export class RecallView extends ItemView {
 		this.setStatus(
 			`${this.modeLabel(ctx.mode)} 검색 중… (${file.basename})`,
 		);
-		this.lastRunKey = `${file.path}\u0000${ctx.text}`;
+		// 같은 글을 다시 찾지 않게 하는 열쇠는 결과를 실제로 그린 뒤에 기록한다 — 시작할 때 기록하면,
+		// 다른 검색에 밀려 버려진 검색 때문에 「이미 찾았다」고 보고 다시 찾지 않는다.
+		const runKey = `${file.path}\u0000${ctx.text}`;
 		this.rememberSearch(ctx, file.path);
 
 		try {
@@ -1089,6 +1135,7 @@ export class RecallView extends ItemView {
 				resolveWeight,
 			);
 			await Promise.all([tagPromise, semanticPromise]);
+			if (gen === this.refreshGen) this.lastRunKey = runKey;
 		} catch (e) {
 			console.error("[a4p-sermon-desk][view] refresh failed", e);
 			this.lastRunKey = null;
@@ -1610,13 +1657,14 @@ export class RecallView extends ItemView {
 				this.renderChat();
 			},
 			onExpandAnswer: (message) => {
-				new AnswerPopupModal(
+				this.answerPopup = new AnswerPopupModal(
 					this.app,
 					this.questionOf(message),
 					message,
 					openSourcePopup,
 					() => this.saveAnswerAsNote(message),
-				).open();
+				);
+				this.answerPopup.open();
 			},
 			onSaveAnswer: (message) => this.saveAnswerAsNote(message),
 			onOpenSource: (h) => void this.openHit(h),
@@ -1866,11 +1914,23 @@ export class RecallView extends ItemView {
 		const file = this.app.vault.getAbstractFileByPath(hit.notePath);
 		if (reuse && file instanceof TFile) {
 			await reuse.openFile(file, { active: true });
+			this.resultLeafPath = file.path;
 			return;
 		}
 		await this.app.workspace.openLinkText(hit.notePath, "", pane);
 		if (pane === "split") {
-			this.resultLeaf = this.app.workspace.getMostRecentLeaf();
+			// 새로 쪼갠 칸을 기억한다 — 정말 그 노트를 보여 주는 칸일 때만(다른 칸을 잘못 집지 않게).
+			const leaf = this.app.workspace.getMostRecentLeaf();
+			const shown =
+				leaf?.view instanceof MarkdownView ? leaf.view.file?.path : null;
+			const want = file instanceof TFile ? file.path : null;
+			if (leaf && shown && shown === want) {
+				this.resultLeaf = leaf;
+				this.resultLeafPath = shown;
+			} else {
+				this.resultLeaf = null;
+				this.resultLeafPath = null;
+			}
 		}
 	}
 
@@ -1884,12 +1944,16 @@ export class RecallView extends ItemView {
 		const state = leaf.getViewState();
 		const shown =
 			leaf.view instanceof MarkdownView ? leaf.view.file?.path : null;
+		// 그 칸에서 다른 노트로 넘어갔으면(원고를 열어 쓰는 중일 수 있다) 다시 쓰지 않는다.
 		if (
 			!alive ||
 			state.pinned ||
-			(shown && shown === this.currentTrackedPath)
+			!shown ||
+			shown !== this.resultLeafPath ||
+			shown === this.currentTrackedPath
 		) {
 			this.resultLeaf = null;
+			this.resultLeafPath = null;
 			return null;
 		}
 		return leaf;
@@ -1948,6 +2012,10 @@ export class RecallView extends ItemView {
 	 *   보이는 노트면 바로 넣고 「어느 노트 몇째 줄」에 넣었는지 알린다.
 	 */
 	private insertLink(hit: HybridHit, altKey = false): void {
+		// 「답변 크게 보기」 창이 떠 있으면 닫는다 — 그 위의 근거 팝업에서 넣을 때, 남은 창이 넣은 자리와
+		// 확인 띠를 가린다.
+		this.answerPopup?.close();
+		this.answerPopup = null;
 		const view = this.findMapInsertView();
 		if (!view?.file) {
 			new Notice(

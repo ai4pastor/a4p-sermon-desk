@@ -275,6 +275,30 @@ describe("runIndex — 조용한 자동 반영(quietMax)", () => {
 	});
 });
 
+describe("runIndex — 조용한 자동 반영은 보호 단어가 바뀌어 있으면 물러난다", () => {
+	it("색인에 기록된 보호 단어 지문과 다르면 skipped=protected, 같으면 반영", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		// 전체 색인이 지문 "fp1"을 기록한다
+		await runIndex(v.app, m.db, settings, { protectedFp: "fp1", protectedTerms: [] });
+		v.write("s/a.md", NOTE.replace("첫째 문단 글", "첫째 문단을 고친 글"));
+		const skipped = await runIndex(v.app, m.db, settings, {
+			quietMax: 30,
+			protectedFp: "fp2",
+		});
+		expect(skipped.skipped).toBe("protected");
+		expect(skipped.changedDb).toBe(false);
+		const done = await runIndex(v.app, m.db, settings, {
+			quietMax: 30,
+			protectedFp: "fp1",
+		});
+		expect(done.skipped).toBeUndefined();
+		expect(done).toMatchObject({ updated: 1, reusedChunks: 2 });
+		m.close();
+	});
+});
+
 describe("countChanged — 색인한 뒤 고친 노트 수", () => {
 	it("수정 시각이나 크기가 달라진 노트만 센다(새 노트는 세지 않는다)", async () => {
 		const { countChanged, scanVault } = await import("../src/indexer/scanner");

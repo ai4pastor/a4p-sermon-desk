@@ -110,6 +110,8 @@ const VAULT_SAVE_DELAY_MS = 30_000;
 const AUTO_INDEX_DELAY_MS = 60_000;
 /** 자동으로 임베딩할 청크 수 — 넘으면(키를 막 넣은 볼트 등) 버튼을 기다린다. */
 const AUTO_EMBED_MAX_CHUNKS = 200;
+/** 자동 임베딩이 실패한 뒤 다시 시도하기까지 — 한도 소진·오프라인에서 글을 멈출 때마다 실패를 되풀이하지 않게. */
+const AUTO_EMBED_RETRY_AFTER_MS = 10 * 60_000;
 /** 자동 반영 뒤 index.db 저장을 묶는 시간 — 글 쓰는 내내 큰 파일을 다시 쓰지 않게(잃어도 다음에 다시 반영된다). */
 const AUTO_SAVE_DELAY_MS = 10 * 60_000;
 
@@ -135,6 +137,10 @@ export default class WeightedRecallPlugin extends Plugin {
 	private saveDueAt = 0;
 	/** 고친 노트 자동 반영 타이머 — 노트가 바뀔 때마다 다시 잰다 */
 	private autoIndexTimer: number | null = null;
+	/** 자동 반영이 도는 중 — 그 사이 누른 버튼의 안내에 까닭을 적는다 */
+	private autoIndexing = false;
+	/** 자동 임베딩이 실패한 뒤 이 시각까지는 다시 부르지 않는다(키 한도 소진 등 — 글을 멈출 때마다 실패를 되풀이하지 않게) */
+	private autoEmbedBlockedUntil = 0;
 	/** DB가 바뀔 때마다 오르는 번호 — 저장하는 사이에 들어온 변경을 '저장됨'으로 잘못 표시하지 않게 */
 	private dbGen = 0;
 	/** index.db 불러오기 상태 — onload를 막지 않도록 레이아웃 준비 뒤(또는 첫 사용 때) 읽는다 */
@@ -728,7 +734,9 @@ export default class WeightedRecallPlugin extends Plugin {
 	async withBusy(fn: () => Promise<void>): Promise<boolean> {
 		if (this.busy) {
 			new Notice(
-				"A4P Sermon Desk: 다른 작업이 진행 중입니다. 잠시 후 다시 시도해주세요.",
+				this.autoIndexing
+					? "A4P Sermon Desk: 고친 노트를 자동으로 반영하는 중입니다. 몇 초 뒤 다시 눌러 주세요."
+					: "A4P Sermon Desk: 다른 작업이 진행 중입니다. 잠시 후 다시 시도해주세요.",
 			);
 			return false;
 		}
@@ -780,9 +788,11 @@ export default class WeightedRecallPlugin extends Plugin {
 			return;
 		}
 		this.busy = true;
+		this.autoIndexing = true;
 		try {
 			const r = await runIndex(this.app, db, this.settings, {
 				quietMax: AUTO_INDEX_MAX_NOTES,
+				protectedFp: this.protectedFp(),
 			});
 			if (r.skipped || r.added + r.updated + r.removed === 0) return;
 			this.markDbDirty();
@@ -795,10 +805,22 @@ export default class WeightedRecallPlugin extends Plugin {
 			const apiKey = this.settings.openaiApiKey.trim();
 			if (
 				apiKey &&
+				Date.now() >= this.autoEmbedBlockedUntil &&
 				countMissingChunks(db, EMBEDDING_MODEL) <= AUTO_EMBED_MAX_CHUNKS
 			) {
-				await embedMissingChunks(db, apiKey);
-				this.markDbDirty();
+				try {
+					// 다시 시도하지 않고 짧게만 기다린다 — 이 사이 작업 잠금을 쥐고 있어서, 속도 제한에 걸려
+					// 1분씩 재시도하면 그동안 [색인 업데이트] 같은 버튼이 모두 거절된다.
+					await embedMissingChunks(db, apiKey, undefined, {
+						interactive: true,
+					});
+					this.markDbDirty();
+				} catch (e) {
+					// 받은 배치까지는 남고, 못 받은 문단은 어휘 검색으로만 잡히다가 다음 반영·버튼 때 임베딩된다.
+					this.autoEmbedBlockedUntil = Date.now() + AUTO_EMBED_RETRY_AFTER_MS;
+					this.markDbDirty();
+					console.warn("[a4p-sermon-desk] 자동 임베딩 실패 — 잠시 뒤 다시 시도", e);
+				}
 			}
 		} catch (e) {
 			// 조용한 작업 — 실패해도 알림은 띄우지 않는다. 다음에 노트가 바뀌거나 버튼을 누르면 다시 한다.
@@ -806,6 +828,7 @@ export default class WeightedRecallPlugin extends Plugin {
 				console.error("[a4p-sermon-desk] 자동 반영 실패", e);
 			}
 		} finally {
+			this.autoIndexing = false;
 			this.busy = false;
 			this.flushPendingVaultOps();
 		}
@@ -1110,7 +1133,9 @@ export default class WeightedRecallPlugin extends Plugin {
 			const salvaged = salvageSettings(data);
 			if (salvaged) {
 				this.settings = salvaged;
-				this.migratedThisLoad = true;
+				// migratedThisLoad는 켜지 않는다 — 폴더 목록을 읽지 못해 비어 있을 수 있는데, 그 상태로 색인에
+				// 폴더 설정을 다시 입히면 모든 노트가 0점이 되고 「범위 없음」이 맞는 상태로 기록된다.
+				// 색인은 그대로 두고, 폴더를 다시 넣은 뒤 [색인 업데이트]를 누르게 한다.
 				await this.saveSettings();
 				new Notice(
 					`A4P Sermon Desk: 설정 파일의 모양이 예상과 달라, 읽을 수 있는 값만 가져왔습니다 — 설정 창에서 폴더를 확인해 주세요.${backedUp ? ` 원본은 플러그인 폴더의 ${backup.split("/").pop()}에 남겼습니다.` : ""}`,

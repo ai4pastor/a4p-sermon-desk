@@ -77,9 +77,9 @@ export interface IndexResult {
 	/**
 	 * 자동 반영(quietMax)이 하지 않고 물러난 까닭 — 색인은 건드리지 않았다.
 	 * full = 전체를 다시 만들어야 함 · folders = 폴더 설정이 바뀜 · lexicon = 주제어 목록이 바뀜 ·
-	 * many = 바뀐 노트가 너무 많음.
+	 * protected = 보호 단어가 바뀜 · many = 바뀐 노트가 너무 많음.
 	 */
-	skipped?: "full" | "folders" | "lexicon" | "many";
+	skipped?: "full" | "folders" | "lexicon" | "protected" | "many";
 	timings: IndexTimings;
 }
 
@@ -157,6 +157,15 @@ export async function runIndex(
 	if (quiet && full) return skippedResult("full", 0);
 	if (quiet && foldersChanged) return skippedResult("folders", 0);
 	if (quiet && lexiconChanged) return skippedResult("lexicon", 0);
+	// 보호 단어가 색인에 기록된 것과 다르면 물러난다 — 새 청크만 새 단어로 분석해 두면, 그 단어를
+	// 다시 뺐을 때(지문이 기록과 같아져 재계산이 돌지 않는다) 보충 토큰이 남는다.
+	if (
+		quiet &&
+		options.protectedFp !== undefined &&
+		getMeta(db, PROTECTED_FP_KEY) !== options.protectedFp
+	) {
+		return skippedResult("protected", 0);
+	}
 
 	// 기존 색인과 diff — 신규/변경만 다시 읽고, 사라진 노트는 정리한다.
 	// rename은 구경로 removed + 신경로 added로, 폴더 스코프 변경은 scan 결과
@@ -264,6 +273,7 @@ export async function runIndex(
 
 		let totalChunks = 0;
 		let reusedChunks = 0;
+		let lastChunkYield = performance.now();
 		for (let i = 0; i < toIndex.length; i++) {
 			const rec = toIndex[i];
 			const file = app.vault.getAbstractFileByPath(rec.path);
@@ -358,6 +368,14 @@ export async function runIndex(
 				timings.insertTermMs += performance.now() - t;
 
 				totalChunks++;
+				// 분석기는 청크 하나에 0.1~0.5초 — 긴 노트를 통째로 고쳤을 때 화면이 몇 초씩 멈추지 않게
+				// 청크 사이에도 양보한다(노트 사이 양보만으로는 노트 하나가 도는 동안 입력이 막힌다).
+				if (performance.now() - lastChunkYield > 80) {
+					t = performance.now();
+					await new Promise((r) => setTimeout(r, 0));
+					timings.yieldMs += performance.now() - t;
+					lastChunkYield = performance.now();
+				}
 			}
 			if (old) deleteChunksById(db, old.ids);
 
