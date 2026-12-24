@@ -207,7 +207,13 @@ export class RecallView extends ItemView {
 	private pinRatio = 0.33;
 	private suppressAutoRefreshPath: string | null = null;
 	private suppressTimer: number | null = null;
-	private lastQueryCtx: { text: string; mode: QueryContext["mode"]; filePath: string } | null = null;
+	private lastQueryCtx: {
+		text: string;
+		mode: QueryContext["mode"];
+		filePath: string;
+		/** 「최근」에서 닫힌 노트의 검색을 다시 본 것 — 다시 찾을 때도 넣을 노트는 바꾸지 않는다. */
+		keepTracked?: boolean;
+	} | null = null;
 	/** 마지막으로 실제 검색한 것(노트 경로 + 글) — 편집기와 패널을 오갈 때 같은 문단을 다시 찾지 않는다. */
 	private lastRunKey: string | null = null;
 	/** 최근에 찾은 글(새것이 앞) — 「최근」 칩에서 골라 다시 본다. 세션 동안만 기억한다. */
@@ -519,7 +525,7 @@ export class RecallView extends ItemView {
 		mode: "selection" | "paragraph" = "selection",
 		keepTracked = false,
 	): void {
-		this.lastQueryCtx = { text, mode, filePath: file.path };
+		this.lastQueryCtx = { text, mode, filePath: file.path, keepTracked };
 		// 기다리던 자동 검색은 거둔다 — 짧은 선택(2~9자)으로 직접 찾은 결과를 2.5초 뒤 자동 검색이
 		// 커서 문단 결과로 덮어쓰던 문제.
 		this.debouncedRefresh.cancel();
@@ -836,6 +842,7 @@ export class RecallView extends ItemView {
 					manual: true,
 					query: { text: ctx.text, mode: ctx.mode },
 					file,
+					keepTracked: ctx.keepTracked,
 				});
 				return;
 			}
@@ -1657,14 +1664,21 @@ export class RecallView extends ItemView {
 				this.renderChat();
 			},
 			onExpandAnswer: (message) => {
-				this.answerPopup = new AnswerPopupModal(
+				const popup = new AnswerPopupModal(
 					this.app,
 					this.questionOf(message),
 					message,
 					openSourcePopup,
 					() => this.saveAnswerAsNote(message),
 				);
-				this.answerPopup.open();
+				// 창이 닫히면(Esc · 노트로 저장 등) 참조도 놓는다 — 닫힌 창을 다시 닫으려 들지 않게.
+				const onClose = popup.onClose.bind(popup);
+				popup.onClose = () => {
+					onClose();
+					if (this.answerPopup === popup) this.answerPopup = null;
+				};
+				this.answerPopup = popup;
+				popup.open();
 			},
 			onSaveAnswer: (message) => this.saveAnswerAsNote(message),
 			onOpenSource: (h) => void this.openHit(h),
@@ -2012,10 +2026,6 @@ export class RecallView extends ItemView {
 	 *   보이는 노트면 바로 넣고 「어느 노트 몇째 줄」에 넣었는지 알린다.
 	 */
 	private insertLink(hit: HybridHit, altKey = false): void {
-		// 「답변 크게 보기」 창이 떠 있으면 닫는다 — 그 위의 근거 팝업에서 넣을 때, 남은 창이 넣은 자리와
-		// 확인 띠를 가린다.
-		this.answerPopup?.close();
-		this.answerPopup = null;
 		const view = this.findMapInsertView();
 		if (!view?.file) {
 			new Notice(
@@ -2023,6 +2033,9 @@ export class RecallView extends ItemView {
 			);
 			return;
 		}
+		// 「답변 크게 보기」 창이 떠 있으면 닫는다 — 그 위의 근거 팝업에서 넣을 때, 남은 창이 넣은 자리와
+		// 확인 띠를 가린다.
+		this.answerPopup?.close();
 		const mode = effectiveInsertMode(this.host.settings.insertMode, altKey);
 		const intoPath = view.file.path;
 		const req: InsertRequest = {

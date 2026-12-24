@@ -83,6 +83,11 @@ export interface IndexResult {
 	/** 색인 DB에 실제로 바뀐 것이 있는지 — false면 호출자가 큰 index.db를 다시 쓰지 않아도 된다. */
 	changedDb: boolean;
 	/**
+	 * 자동 반영이 이번에 남겨 둔 노트 수 — 혼자서도 상한을 넘는 긴 노트(녹취록 등). 나머지는 반영했다.
+	 * [색인 업데이트]를 눌러야 읽는다.
+	 */
+	deferred: number;
+	/**
 	 * 자동 반영(quietMax)이 하지 않고 물러난 까닭 — 색인은 건드리지 않았다.
 	 * full = 전체를 다시 만들어야 함 · folders = 폴더 설정이 바뀜 · lexicon = 주제어 목록이 바뀜 ·
 	 * protected = 보호 단어가 바뀜 · many = 바뀐 노트가 너무 많음.
@@ -128,6 +133,7 @@ function skippedResult(
 		chunks: 0,
 		reusedChunks: 0,
 		changedDb: false,
+		deferred: 0,
 		skipped,
 		timings: {
 			parseMs: 0,
@@ -216,6 +222,7 @@ export async function runIndex(
 		}
 		removedPaths = [...existing.keys()].filter((p) => !seen.has(p));
 	}
+	let deferred = 0;
 	if (quiet) {
 		if (toIndex.length === 0 && removedPaths.length === 0) {
 			const none = skippedResult("many", unchangedRecs.length);
@@ -229,9 +236,10 @@ export async function runIndex(
 			return skippedResult("many", unchangedRecs.length);
 		}
 		// 실제로 새로 분석해야 하는 문단 수를 먼저 센다(색인은 건드리지 않고 읽기만) — 속성만 바뀐 노트
-		// 수십 개는 일이 거의 없고, 긴 새 노트 몇 개는 일이 많다. 넘으면 물러난다.
+		// 수십 개는 일이 거의 없고, 긴 새 노트 몇 개는 일이 많다.
 		const max = options.quietMax ?? 0;
 		const updatedNow = new Set(updatedPaths);
+		const tooBig = new Set<string>();
 		let fresh = 0;
 		for (let i = 0; i < toIndex.length; i++) {
 			const rec = toIndex[i];
@@ -242,14 +250,37 @@ export async function runIndex(
 			const old = updatedNow.has(rec.path)
 				? collectOldChunks(db, rec.path).byKey
 				: null;
+			let own = 0;
 			for (const chunk of chunkBody(parsed.body)) {
 				if (old && takeOldChunk(old, chunk.heading, prefix + chunk.text) !== null) {
 					continue;
 				}
-				fresh++;
+				own++;
 			}
-			if (fresh > max) return skippedResult("many", unchangedRecs.length);
+			// 혼자서도 상한을 넘는 긴 노트(녹취록 등)는 남겨 두고 나머지만 반영한다 — 그 노트 하나 때문에
+			// 다른 노트의 반영까지 막히지 않게. 나머지를 합쳐도 넘으면 통째로 물러난다(밀린 일은 버튼으로).
+			if (own > max) {
+				tooBig.add(rec.path);
+			} else {
+				fresh += own;
+				if (fresh > max) return skippedResult("many", unchangedRecs.length);
+			}
 			if (i % 20 === 19) await new Promise((r) => setTimeout(r, 0));
+		}
+		if (tooBig.size > 0) {
+			deferred = tooBig.size;
+			const keep = toIndex.filter((r) => !tooBig.has(r.path));
+			toIndex.length = 0;
+			toIndex.push(...keep);
+			for (let k = updatedPaths.length - 1; k >= 0; k--) {
+				if (tooBig.has(updatedPaths[k])) updatedPaths.splice(k, 1);
+			}
+			if (toIndex.length === 0 && removedPaths.length === 0) {
+				const none = skippedResult("many", unchangedRecs.length);
+				delete none.skipped;
+				none.deferred = deferred;
+				return none;
+			}
 		}
 	}
 	const total =
@@ -496,6 +527,7 @@ export async function runIndex(
 			unchanged: unchangedRecs.length,
 			chunks: totalChunks,
 			reusedChunks,
+			deferred,
 			changedDb:
 				full ||
 				lexiconChanged ||

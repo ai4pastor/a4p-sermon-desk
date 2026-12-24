@@ -110,6 +110,8 @@ const VAULT_SAVE_DELAY_MS = 30_000;
 const AUTO_INDEX_DELAY_MS = 60_000;
 /** 자동으로 임베딩할 청크 수 — 넘으면(키를 막 넣은 볼트 등) 버튼을 기다린다. */
 const AUTO_EMBED_MAX_CHUNKS = 200;
+/** 밀린 일이 많아 자동 반영이 물러난 뒤 다시 살피기까지. */
+const AUTO_INDEX_BACKOFF_MS = 10 * 60_000;
 /** 자동 임베딩이 실패한 뒤 다시 시도하기까지 — 한도 소진·오프라인에서 글을 멈출 때마다 실패를 되풀이하지 않게. */
 const AUTO_EMBED_RETRY_AFTER_MS = 10 * 60_000;
 /** 자동 반영 뒤 index.db 저장을 묶는 시간 — 글 쓰는 내내 큰 파일을 다시 쓰지 않게(잃어도 다음에 다시 반영된다). */
@@ -140,10 +142,15 @@ export default class WeightedRecallPlugin extends Plugin {
 	/** 자동 반영이 도는 중 — 그 사이 누른 버튼의 안내에 까닭을 적는다 */
 	private autoIndexing = false;
 	/**
-	 * 밀린 일이 많아 자동 반영이 물러났다 — [색인 업데이트]로 밀린 것을 한 번 처리할 때까지 자동으로는 다시
-	 * 살피지 않는다(노트를 고칠 때마다 수백 개를 읽어 보고 또 물러나는 일을 되풀이하지 않게). 상태 카드가 버튼을 권한다.
+	 * 자동 반영이 다 처리하지 못하고 남긴 것이 있다(밀린 일이 많아 통째로 물러났거나, 혼자서도 상한을 넘는
+	 * 긴 노트를 남겨 둠) — 상태 카드가 「곧 자동으로 반영됩니다」 대신 [색인 업데이트]를 권한다.
 	 */
-	autoIndexGaveUp = false;
+	autoIndexBacklog = false;
+	/**
+	 * 밀린 일이 많아 통째로 물러난 뒤 이 시각까지는 다시 살피지 않는다 — 노트를 고칠 때마다 수백 개를 읽어 보고
+	 * 또 물러나는 일을 되풀이하지 않게. [색인 업데이트]를 누르거나 밀린 것이 없어지면 풀린다.
+	 */
+	private autoIndexRetryAt = 0;
 	/** 자동 임베딩이 실패한 뒤 이 시각까지는 다시 부르지 않는다(키 한도 소진 등 — 글을 멈출 때마다 실패를 되풀이하지 않게) */
 	private autoEmbedBlockedUntil = 0;
 	/** DB가 바뀔 때마다 오르는 번호 — 저장하는 사이에 들어온 변경을 '저장됨'으로 잘못 표시하지 않게 */
@@ -767,7 +774,14 @@ export default class WeightedRecallPlugin extends Plugin {
 
 	/** 설정에서 자동 반영을 켰을 때 — 그동안 바뀐 노트를 곧 살핀다. */
 	kickAutoIndex(): void {
+		this.autoIndexRetryAt = 0;
 		this.scheduleAutoIndex();
+	}
+
+	/** 상태 카드가 「밀린 노트 없음」을 확인했다 — 물러나 있던 자동 반영을 푼다. */
+	noteIndexClean(): void {
+		this.autoIndexBacklog = false;
+		this.autoIndexRetryAt = 0;
 	}
 
 	private scheduleAutoIndex(): void {
@@ -786,7 +800,7 @@ export default class WeightedRecallPlugin extends Plugin {
 	 */
 	private async runAutoIndex(): Promise<void> {
 		if (this.unloaded || !this.settings.autoIndex) return;
-		if (this.autoIndexGaveUp) return;
+		if (Date.now() < this.autoIndexRetryAt) return;
 		const db = this.db;
 		if (!db) return;
 		if (this.busy) {
@@ -801,8 +815,15 @@ export default class WeightedRecallPlugin extends Plugin {
 				protectedFp: this.protectedFp(),
 			});
 			if (r.skipped === "many") {
-				this.autoIndexGaveUp = true;
+				this.autoIndexBacklog = true;
+				this.autoIndexRetryAt = Date.now() + AUTO_INDEX_BACKOFF_MS;
 				this.settingTab?.refreshIfIdle();
+			} else if (!r.skipped) {
+				const left = r.deferred > 0;
+				if (left !== this.autoIndexBacklog) {
+					this.autoIndexBacklog = left;
+					this.settingTab?.refreshIfIdle();
+				}
 			}
 			if (r.skipped || r.added + r.updated + r.removed === 0) return;
 			this.markDbDirty();
@@ -822,7 +843,7 @@ export default class WeightedRecallPlugin extends Plugin {
 					// 다시 시도하지 않고 짧게만 기다린다 — 이 사이 작업 잠금을 쥐고 있어서, 속도 제한에 걸려
 					// 1분씩 재시도하면 그동안 [색인 업데이트] 같은 버튼이 모두 거절된다.
 					await embedMissingChunks(db, apiKey, undefined, {
-						interactive: true,
+						noRetry: true,
 					});
 					this.markDbDirty();
 				} catch (e) {
@@ -1291,7 +1312,7 @@ export default class WeightedRecallPlugin extends Plugin {
 				if (result.changedDb || wasDirty) await this.persistDb();
 				else this.dbDirty = false;
 				// 밀린 것을 처리했다 — 자동 반영이 다시 살핀다
-				this.autoIndexGaveUp = false;
+				this.noteIndexClean();
 				progress.hide();
 				if (result.mode === "full") {
 					new Notice(

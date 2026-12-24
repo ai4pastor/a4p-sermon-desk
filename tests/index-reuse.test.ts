@@ -264,13 +264,44 @@ describe("runIndex — 조용한 자동 반영(quietMax)", () => {
 		for (let i = 0; i < 5; i++) v.write(`s/n${i}.md`, body(i));
 		v.write("s/n5.md", body(5).replace("노트 5 둘째 글", "노트 5 고친 글"));
 		tok.calls = [];
+		// 상한 0: 글이 그대로인 다섯 개는 분석 없이 반영하고, 한 문단을 고친 노트만 남겨 둔다
 		const tight = await runIndex(v.app, m.db, settings, { quietMax: 0 });
-		expect(tight.skipped).toBe("many");
+		expect(tight.skipped).toBeUndefined();
+		expect(tight).toMatchObject({ updated: 5, chunks: 10, reusedChunks: 10, deferred: 1 });
 		expect(tok.calls).toHaveLength(0);
 		const r = await runIndex(v.app, m.db, settings, { quietMax: 1 });
 		expect(r.skipped).toBeUndefined();
-		expect(r).toMatchObject({ updated: 6, chunks: 12, reusedChunks: 11 });
+		expect(r).toMatchObject({ updated: 1, chunks: 2, reusedChunks: 1, deferred: 0 });
 		expect(tok.calls).toHaveLength(1);
+		m.close();
+	});
+
+	it("혼자서도 상한을 넘는 긴 노트는 남겨 두고 나머지만 반영한다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		await runIndex(v.app, m.db, settings);
+		// 긴 새 노트(문단 5개) + 짧게 고친 노트(문단 1개)
+		v.write(
+			"s/long.md",
+			[1, 2, 3, 4, 5].map((i) => `# 장 ${i}\n\n긴 노트 문단 ${i}\n`).join("\n"),
+		);
+		v.write("s/a.md", NOTE.replace("셋째 문단 글", "셋째 문단을 고친 글"));
+		tok.calls = [];
+		const r = await runIndex(v.app, m.db, settings, { quietMax: 2 });
+		expect(r.skipped).toBeUndefined();
+		expect(r).toMatchObject({ added: 0, updated: 1, deferred: 1, reusedChunks: 2 });
+		expect(tok.calls).toHaveLength(1);
+		expect(count(m, "SELECT COUNT(*) FROM notes WHERE path = 's/long.md'")).toBe(0);
+		// 남겨 둔 것만 있으면 색인을 건드리지 않고 남은 수만 알린다
+		tok.calls = [];
+		const again = await runIndex(v.app, m.db, settings, { quietMax: 2 });
+		expect(again).toMatchObject({ added: 0, updated: 0, deferred: 1, changedDb: false });
+		expect(tok.calls).toHaveLength(0);
+		// 버튼(조용하지 않은 실행)은 긴 노트도 읽는다
+		const manual = await runIndex(v.app, m.db, settings);
+		expect(manual).toMatchObject({ added: 1, deferred: 0 });
+		expect(count(m, "SELECT COUNT(*) FROM chunks WHERE note_path = 's/long.md'")).toBe(5);
 		m.close();
 	});
 

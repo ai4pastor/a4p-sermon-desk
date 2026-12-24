@@ -318,7 +318,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			// 자동 반영이 곧 처리할 만큼이면 권하기만 하고, 많으면(자동으로 하지 않는 양) 버튼을 강조한다
 			const soon =
 				s.autoIndex &&
-				!plugin.autoIndexGaveUp &&
+				!plugin.autoIndexBacklog &&
 				missing + changed <= AUTO_INDEX_MAX_NOTES;
 			say(
 				soon ? "ok" : "warn",
@@ -331,6 +331,8 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			);
 			recommend = !soon;
 		} else {
+			// 밀린 노트가 없다 — 물러나 있던 자동 반영이 있으면 푼다
+			plugin.noteIndexClean();
 			say(
 				"ok",
 				"✅ 검색 준비 완료",

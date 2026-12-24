@@ -125,6 +125,11 @@ export interface EmbedOptions {
 	 * 오프라인이거나 망이 느릴 때 재시도로 몇십 초씩 결과가 비어 있지 않게(실패하면 호출자가 어휘 검색만 쓴다).
 	 */
 	interactive?: boolean;
+	/**
+	 * 뒤에서 조용히 도는 호출(자동 반영) — 다시 시도하지 않되 시간 제한은 넉넉히 둔다. 작업 잠금을 쥔 채
+	 * 속도 제한 재시도로 1분씩 기다리지 않게 하되, 묶음이 커서 몇 초 넘게 걸리는 정상 호출은 살린다.
+	 */
+	noRetry?: boolean;
 }
 
 export async function embedTexts(
@@ -145,7 +150,9 @@ export async function embedTexts(
 			);
 		const vecs = opts.interactive
 			? await postBatch(batch, apiKey, INTERACTIVE_TIMEOUT_MS)
-			: await withRetry(() => postBatch(batch, apiKey, TIMEOUT_MS));
+			: opts.noRetry
+				? await postBatch(batch, apiKey, TIMEOUT_MS)
+				: await withRetry(() => postBatch(batch, apiKey, TIMEOUT_MS));
 		out.push(...vecs);
 	}
 	return out;

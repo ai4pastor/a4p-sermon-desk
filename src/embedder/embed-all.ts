@@ -20,7 +20,7 @@ export async function embedMissingChunks(
 	db: Database,
 	apiKey: string,
 	onProgress?: (p: EmbedProgress) => void,
-	/** 자동 반영은 `{ interactive: true }` — 다시 시도하지 않고 짧게만 기다린다(작업 잠금을 오래 쥐지 않게). */
+	/** 자동 반영은 `{ noRetry: true }` — 다시 시도하지 않는다(작업 잠금을 오래 쥐지 않게). */
 	opts: EmbedOptions = {},
 ): Promise<EmbedResult> {
 	const missing = getMissingChunks(db, EMBEDDING_MODEL);

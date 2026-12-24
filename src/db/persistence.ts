@@ -107,6 +107,12 @@ export async function loadOrCreateDb(
 	let bytes: Uint8Array | null = null;
 	for (let attempt = 0; ; attempt++) {
 		const savingNow = await sweepTmp(plugin);
+		// 누군가 지금 저장 중이면(방금 만든 .tmp) index.db가 있어도 기다린다 — 지금 읽으면 저장 전의 파일이고,
+		// 나중에 이 인스턴스가 저장하면서 그 저장분(이미 비용을 낸 임베딩 포함)을 덮어쓴다.
+		if (savingNow && attempt < LOAD_RETRIES) {
+			await sleep(loadRetryMs);
+			continue;
+		}
 		if (await adapter.exists(path)) {
 			try {
 				bytes = new Uint8Array(await adapter.readBinary(path));
@@ -123,10 +129,6 @@ export async function loadOrCreateDb(
 					`색인 파일을 읽지 못했습니다(${(e as Error).message}) — 파일은 그대로 두었습니다. 옵시디언을 다시 시작해 보세요`,
 				);
 			}
-		}
-		if (savingNow && attempt < LOAD_RETRIES) {
-			await sleep(loadRetryMs);
-			continue;
 		}
 		// 이전 저장이 교체 도중 중단돼 index.db가 사라지고 .bak만 남은 경우 복구
 		if (await adapter.exists(bak)) {
