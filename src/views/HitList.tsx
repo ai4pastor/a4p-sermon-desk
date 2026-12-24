@@ -365,7 +365,6 @@ function HitCard(props: {
 			tabIndex={0}
 			role="button"
 			aria-expanded={expanded}
-			title="Enter: 펼치기 · ↑↓: 다른 결과 · ⌘/Ctrl+Enter: 노트에 넣기"
 			onKeyDown={(e) => {
 				// 카드 안의 단추·링크에서 누른 키는 그쪽 몫이다
 				if (e.target !== e.currentTarget) return;

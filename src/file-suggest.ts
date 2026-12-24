@@ -25,7 +25,11 @@ export class FileSuggest extends AbstractInputSuggest<TFile> {
 		const files = this.app.vault
 			.getMarkdownFiles()
 			.filter((f) => !q || f.path.toLowerCase().includes(q));
-		files.sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path));
+		// 기본 문자 비교 — localeCompare는 노트가 수만 개면 글자를 칠 때마다 눈에 띄게 느리다(scanner와 같은 까닭).
+		files.sort(
+			(a, b) =>
+				rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+		);
 		return files.slice(0, 100);
 	}
 
