@@ -86,6 +86,9 @@ export class NotePopupModal extends Modal {
 		);
 		linkBtn.createSpan({ text: INSERT_LABEL[this.host.insertMode] });
 		linkBtn.addEventListener("click", (e) => {
+			// 창을 닫고 넣는다 — 창 뒤의 노트에 넣으면 어디에 들어갔는지 보이지 않고,
+			// 여러 번 누르면 그만큼 겹쳐 들어간다.
+			this.close();
 			this.host.insertLink(this.hit, e.altKey);
 		});
 		const mapBtn = actions.createEl("button", {

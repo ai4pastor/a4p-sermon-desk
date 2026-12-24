@@ -17,7 +17,10 @@ export interface InsertConfirmOptions {
 	getPlace(moved: boolean): InsertPlace;
 	/** 그 자리에 링크 또는 콜아웃을 넣는다. 넣은 줄(1부터) — 못 넣었으면 null. */
 	insert(place: InsertPlace, mode: InsertMode): Promise<number | null>;
-	backToMap(): void;
+	/** 끝난 뒤 돌아갈 곳(지도) — 없으면 [닫기]만 보인다(패널에서 넣을 때). */
+	back?: { label: string; run(): void };
+	/** 콜아웃 단추 설명 — 무엇을 인용 상자로 넣는지. */
+	calloutHint?: string;
 	/** 띠가 사라질 때(호스트가 참조를 지운다). */
 	onDismiss(): void;
 }
@@ -43,15 +46,16 @@ export class InsertConfirmBar {
 	private timer: number | null = null;
 	private gone = false;
 	private leafRef: EventRef;
+	/** 읽기 화면 — 커서가 보이지 않아 본문을 눌러 자리를 바꿀 수 없다. */
+	private reading: boolean;
 
 	constructor(opts: InsertConfirmOptions) {
 		this.opts = opts;
 		const { view } = opts;
 		const cm = (view.editor as unknown as { cm?: CmLike }).cm;
+		this.reading = view.getMode() !== "source";
 		this.cm =
-			view.getMode() === "source" && cm && typeof cm.coordsAtPos === "function"
-				? cm
-				: null;
+			!this.reading && cm && typeof cm.coordsAtPos === "function" ? cm : null;
 		// 탭 칸 안에 넣으면 안 된다 — 칸이 fixed 좌표의 기준이 되어 띠가 칸 밖으로 밀리고,
 		// 단추에 초점이 갈 때 칸이 옆으로 스크롤된다(개발 볼트 실측). 창의 body에 붙인다.
 		const body = view.containerEl.ownerDocument.body;
@@ -72,8 +76,12 @@ export class InsertConfirmBar {
 		this.el.addEventListener("mouseleave", () => {
 			if (!this.asking) this.startTimer();
 		});
-		view.contentEl.addEventListener("mouseup", this.onCursorMove);
-		view.contentEl.addEventListener("keyup", this.onCursorMove);
+		// 읽기 화면에서는 본문을 눌러도 (숨은) 편집 커서가 움직이지 않는다 — 누름을 「자리를 옮겼다」로
+		// 읽으면 넣을 자리가 엉뚱한 곳(숨은 커서)으로 바뀌므로 듣지 않는다.
+		if (!this.reading) {
+			view.contentEl.addEventListener("mouseup", this.onCursorMove);
+			view.contentEl.addEventListener("keyup", this.onCursorMove);
+		}
 		this.cm?.scrollDOM.addEventListener("scroll", this.reposition, {
 			passive: true,
 		});
@@ -127,7 +135,9 @@ export class InsertConfirmBar {
 		text.createDiv({ cls: "wr-insert-bar-place", text: place.label });
 		text.createDiv({
 			cls: "wr-insert-bar-hint",
-			text: "본문의 다른 곳을 누르면 그 자리로 바뀝니다",
+			text: this.reading
+				? "읽기 화면입니다 — 자리를 고르려면 [취소] 후 편집 화면에서 넣을 곳을 누르고 다시 넣으세요"
+				: "본문의 다른 곳을 누르면 그 자리로 바뀝니다",
 		});
 		const btns = el.createDiv({ cls: "wr-insert-bar-btns" });
 		const modes: InsertMode[] =
@@ -140,7 +150,8 @@ export class InsertConfirmBar {
 			btn.title =
 				mode === "link"
 					? "노트 이름 링크만 넣습니다"
-					: "지도에서 본 근거 문단을 인용 상자로 넣습니다(위에 노트 링크)";
+					: (this.opts.calloutHint ??
+						"지도에서 본 근거 문단을 인용 상자로 넣습니다(위에 노트 링크)");
 			btn.addEventListener("click", () => void this.finish(mode));
 		}
 		const no = btns.createEl("button", { text: "취소" });
@@ -174,11 +185,14 @@ export class InsertConfirmBar {
 			text: message,
 		});
 		const btns = el.createDiv({ cls: "wr-insert-bar-btns" });
-		const back = btns.createEl("button", { text: "지도로 돌아가기" });
-		back.addEventListener("click", () => {
-			this.dismiss();
-			this.opts.backToMap();
-		});
+		const backTo = this.opts.back;
+		if (backTo) {
+			const back = btns.createEl("button", { text: backTo.label });
+			back.addEventListener("click", () => {
+				this.dismiss();
+				backTo.run();
+			});
+		}
 		const close = btns.createEl("button", { text: "닫기" });
 		close.addEventListener("click", () => this.dismiss());
 		this.reposition();

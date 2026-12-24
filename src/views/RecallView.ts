@@ -137,6 +137,22 @@ interface CachedQuery {
 
 const QUERY_CACHE_MAX = 50;
 
+/** 확인 띠를 거쳐 넣을 것 — 지도의 [노트에 넣기]와, 넣을 노트가 가려져 있을 때의 패널 [링크 삽입]. */
+interface InsertRequest {
+	notePath: string;
+	/** 링크가 가리킬 머리글(패널의 문단 결과). 지도는 노트만 가리킨다. */
+	heading: string | null;
+	/** 콜아웃 제목 줄 링크의 별칭(노트 › 머리글). */
+	calloutAlias?: string;
+	/** 콜아웃에 인용할 글. */
+	quote(): Promise<string>;
+	/** 강조할 단추. */
+	preferred: InsertMode;
+	calloutHint?: string;
+	/** 끝난 뒤 돌아갈 곳(지도). */
+	back?: { label: string; run(): void };
+}
+
 export class RecallView extends ItemView {
 	private host: RecallViewHost;
 	private debouncedRefresh: Debouncer<[], void>;
@@ -189,6 +205,10 @@ export class RecallView extends ItemView {
 	private suppressAutoRefreshPath: string | null = null;
 	private suppressTimer: number | null = null;
 	private lastQueryCtx: { text: string; mode: QueryContext["mode"]; filePath: string } | null = null;
+	/** 마지막으로 실제 검색한 것(노트 경로 + 글) — 편집기와 패널을 오갈 때 같은 문단을 다시 찾지 않는다. */
+	private lastRunKey: string | null = null;
+	/** [노트 열기 →]로 띄운 칸 — 다음 결과도 이 칸에서 연다(누를 때마다 화면을 더 쪼개지 않게). */
+	private resultLeaf: WorkspaceLeaf | null = null;
 	/** 렉시콘별 동의어 어간 인덱스 — synonyms 객체 참조가 바뀔 때만 재계산. */
 	private synonymIndexes = new Map<
 		string,
@@ -349,7 +369,11 @@ export class RecallView extends ItemView {
 		];
 
 		this.registerEvent(
-			this.app.workspace.on("active-leaf-change", () => {
+			this.app.workspace.on("active-leaf-change", (leaf) => {
+				// 패널 자신이나 다른 사이드바 칸으로 초점이 간 것은 검색할 일이 아니다 — 예전에는 편집기와
+				// 패널을 오갈 때마다 같은 문단을 2.5초 뒤 통째로 다시 찾았다.
+				if (!(leaf?.view instanceof MarkdownView)) return;
+				if (this.sameAsLastRun()) return;
 				this.scheduleRefresh();
 			}),
 		);
@@ -450,11 +474,33 @@ export class RecallView extends ItemView {
 		mode: "selection" | "paragraph" = "selection",
 	): void {
 		this.lastQueryCtx = { text, mode, filePath: file.path };
+		// 기다리던 자동 검색은 거둔다 — 짧은 선택(2~9자)으로 직접 찾은 결과를 2.5초 뒤 자동 검색이
+		// 커서 문단 결과로 덮어쓰던 문제.
+		this.debouncedRefresh.cancel();
 		void this.refresh({
 			manual: true,
 			query: { text, mode },
 			file,
 		});
+	}
+
+	/** 지금 편집기의 선택·문단이 마지막으로 검색한 것과 같은가(같으면 다시 찾을 까닭이 없다). */
+	private sameAsLastRun(): boolean {
+		if (!this.lastRunKey || !this.getCurrentRender()) return false;
+		const file = this.app.workspace.getActiveFile();
+		if (!file) return false;
+		const text = this.extractSelection() ?? this.extractParagraph();
+		return text !== null && this.lastRunKey === `${file.path}\u0000${text}`;
+	}
+
+	/** 키보드로 결과를 고르기 — 첫 결과 카드에 초점을 둔다(↑↓ 이동 · Enter 펼치기 · ⌘/Ctrl+Enter 넣기). */
+	focusFirstCard(): boolean {
+		const cards = Array.from(
+			this.mountEl?.querySelectorAll<HTMLElement>(".wr-card") ?? [],
+		).filter((c) => c.offsetParent !== null);
+		if (cards.length === 0) return false;
+		cards[0].focus();
+		return true;
 	}
 
 	/** 테마 칩 재구성 — 프로파일 CRUD·전환 시 호출 (설정 탭 → refreshRecallViewsUI 포함). */
@@ -939,6 +985,7 @@ export class RecallView extends ItemView {
 		this.setStatus(
 			`${this.modeLabel(ctx.mode)} 검색 중… (${file.basename})`,
 		);
+		this.lastRunKey = `${file.path}\u0000${ctx.text}`;
 
 		try {
 			const apiKey = this.host.settings.openaiApiKey;
@@ -966,6 +1013,7 @@ export class RecallView extends ItemView {
 			await Promise.all([tagPromise, semanticPromise]);
 		} catch (e) {
 			console.error("[a4p-sermon-desk][view] refresh failed", e);
+			this.lastRunKey = null;
 			this.setStatus(`검색 실패: ${(e as Error).message}`);
 		}
 	}
@@ -1734,7 +1782,39 @@ export class RecallView extends ItemView {
 			}
 			this.suppressTimer = null;
 		}, 800);
+		// 앞서 [노트 열기 →]로 띄운 칸이 남아 있으면 거기서 연다 — 누를 때마다 새로 쪼개면 원고 칸이 좁아진다.
+		// 그 칸이 고정됐거나, 지금은 쓰고 있는 원고를 보여 주고 있으면 건드리지 않고 새로 쪼갠다.
+		const reuse = pane === "split" ? this.reusableResultLeaf() : null;
+		const file = this.app.vault.getAbstractFileByPath(hit.notePath);
+		if (reuse && file instanceof TFile) {
+			await reuse.openFile(file, { active: true });
+			return;
+		}
 		await this.app.workspace.openLinkText(hit.notePath, "", pane);
+		if (pane === "split") {
+			this.resultLeaf = this.app.workspace.getMostRecentLeaf();
+		}
+	}
+
+	private reusableResultLeaf(): WorkspaceLeaf | null {
+		const leaf = this.resultLeaf;
+		if (!leaf) return null;
+		let alive = false;
+		this.app.workspace.iterateAllLeaves((l) => {
+			if (l === leaf) alive = true;
+		});
+		const state = leaf.getViewState();
+		const shown =
+			leaf.view instanceof MarkdownView ? leaf.view.file?.path : null;
+		if (
+			!alive ||
+			state.pinned ||
+			(shown && shown === this.currentTrackedPath)
+		) {
+			this.resultLeaf = null;
+			return null;
+		}
+		return leaf;
 	}
 
 	private getSourcePath(): string {
@@ -1745,34 +1825,14 @@ export class RecallView extends ItemView {
 		);
 	}
 
-	private findMarkdownView(): MarkdownView | null {
-		const active =
-			this.app.workspace.getActiveViewOfType(MarkdownView);
-		if (active) return active;
-		const tracked = this.currentTrackedPath;
-		const leaves = this.app.workspace.getLeavesOfType("markdown");
-		if (tracked) {
-			for (const leaf of leaves) {
-				if (
-					leaf.view instanceof MarkdownView &&
-					leaf.view.file?.path === tracked
-				) {
-					return leaf.view;
-				}
-			}
-		}
-		for (const leaf of leaves) {
-			if (leaf.view instanceof MarkdownView) return leaf.view;
-		}
-		return null;
-	}
-
 	private buildWikilink(
 		hit: Pick<HybridHit, "notePath" | "heading">,
 		alias?: string,
+		/** 링크가 들어갈 노트 — 링크 형식이 「상대 경로」일 때 기준이 된다. 모르면(드래그) 패널이 따라가던 노트. */
+		intoPath?: string,
 	): string {
 		const file = this.app.vault.getAbstractFileByPath(hit.notePath);
-		const sourcePath = this.getSourcePath();
+		const sourcePath = intoPath ?? this.getSourcePath();
 		if (file instanceof TFile) {
 			return this.app.fileManager.generateMarkdownLink(
 				file,
@@ -1800,75 +1860,98 @@ export class RecallView extends ItemView {
 		return buildCallout(link, stripTagPrefix(hit.fullText));
 	}
 
+	/**
+	 * 패널(결과 카드 · 팝업 보기 · 채팅 근거)의 [링크 삽입] — 지도의 [노트에 넣기]와 같은 규칙으로 넣는다.
+	 * · 넣을 노트 = 지금 편집 중인 노트, 없으면 패널이 따라가던(검색한) 노트. 그 노트가 닫혀 있으면 넣지 않는다
+	 *   (예전에는 열려 있는 아무 노트에나 넣어, 읽으려고 띄운 옛 설교가 조용히 바뀌었다).
+	 * · 자리 = 커서. 글을 선택해 두었으면 그 끝(선택한 글은 그대로), 커서가 속성 칸 안이거나 한 번도 누르지
+	 *   않은 노트면 노트 맨 끝.
+	 * · 넣을 노트가 다른 탭 뒤에 가려져 있으면 그 노트를 앞으로 가져와 자리를 보여 주고 띠로 묻는다.
+	 *   보이는 노트면 바로 넣고 「어느 노트 몇째 줄」에 넣었는지 알린다.
+	 */
 	private insertLink(hit: HybridHit, altKey = false): void {
-		const view = this.findMarkdownView();
-		if (!view) {
-			new Notice("A4P Sermon Desk: 마크다운 노트를 먼저 열어주세요");
+		const view = this.findMapInsertView();
+		if (!view?.file) {
+			new Notice(
+				"A4P Sermon Desk: 링크를 넣을 노트가 열려 있지 않습니다 — 넣을 노트를 열어 넣을 곳을 누른 뒤 다시 눌러 주세요",
+			);
 			return;
 		}
 		const mode = effectiveInsertMode(this.host.settings.insertMode, altKey);
-		if (mode === "link") {
-			this.insertWikilink(hit);
+		const intoPath = view.file.path;
+		const req: InsertRequest = {
+			notePath: hit.notePath,
+			heading: hit.heading,
+			calloutAlias: calloutAlias(hit.noteTitle, hit.heading),
+			quote: async () => stripTagPrefix(hit.fullText),
+			preferred: mode,
+			calloutHint: "검색에 걸린 문단을 인용 상자로 넣습니다(위에 노트 링크)",
+		};
+		if (view.contentEl.offsetParent === null) {
+			this.confirmInsert(view, req);
 			return;
 		}
-		// 콜아웃은 블록이라 자기 줄에서 시작해야 하고, 커서 뒤 텍스트가
-		// 인용에 흡수(lazy continuation)되지 않게 빈 줄로 끊는다.
 		const { editor } = view;
-		const kept = this.keepSelectedText(editor);
-		const from = editor.getCursor("from");
-		const to = editor.getCursor("to");
-		const before = editor.getLine(from.line).slice(0, from.ch);
-		const after = editor.getLine(to.line).slice(to.ch);
-		const prefix = before.trim() ? "\n" : "";
-		const suffix = after.trim() ? "\n" : "";
-		editor.replaceSelection(prefix + this.buildCalloutBlock(hit) + suffix);
+		const selected = editor.somethingSelected();
+		const place = pickInsertPlace(
+			editor,
+			editor.getCursor("from"),
+			editor.getCursor("to"),
+		);
+		const lineNo = this.insertAt(
+			editor,
+			place,
+			mode,
+			this.buildWikilink(
+				hit,
+				mode === "callout" ? req.calloutAlias : undefined,
+				intoPath,
+			),
+			stripTagPrefix(hit.fullText),
+		);
+		editor.scrollIntoView({ from: place.pos, to: place.pos }, true);
+		const what = mode === "link" ? "링크를" : "콜아웃을";
+		const where = place.atEnd
+			? `맨 끝(${lineNo}번째 줄)`
+			: `${lineNo}번째 줄`;
 		new Notice(
-			kept
-				? "A4P Sermon Desk: 선택한 글 뒤에 콜아웃 삽입됨 (선택한 글은 그대로)"
-				: "A4P Sermon Desk: 콜아웃 삽입됨",
+			`A4P Sermon Desk: ‘${view.file.basename}’ ${where}에 ${what} 넣었습니다${selected ? " (선택한 글은 그대로)" : ""}`,
 		);
 	}
 
 	/**
-	 * 삽입이 선택한 글을 덮어쓰지 않게 한다 — 문단을 선택해 검색한 뒤 [링크 삽입]을 누르면
-	 * 선택이 남아 있어 그 문단이 링크로 바뀌며 지워지던 문제.
-	 * 선택이 있으면 그 끝(줄바꿈까지 선택했으면 앞 줄 끝)으로 커서를 옮기고 true를 돌려준다.
+	 * 정해진 자리에 링크 또는 콜아웃을 넣고 커서를 넣은 글 뒤로 옮긴다(이어서 넣으면 그 뒤에 붙는다).
+	 * 콜아웃은 블록이라 자기 줄에서 시작하고, 뒤 글이 인용에 흡수(lazy continuation)되지 않게 줄을 끊는다.
+	 * @returns 넣은 글이 시작하는 줄(1부터).
 	 */
-	private keepSelectedText(editor: Editor): boolean {
-		if (!editor.somethingSelected()) return false;
-		const from = editor.getCursor("from");
-		const to = editor.getCursor("to");
-		if (to.ch === 0 && to.line > from.line) {
-			const line = to.line - 1;
-			editor.setCursor({ line, ch: editor.getLine(line).length });
-		} else {
-			editor.setCursor(to);
+	private insertAt(
+		editor: Editor,
+		place: InsertPlace,
+		mode: InsertMode,
+		link: string,
+		quote: string,
+	): number {
+		let text = place.prefix + link;
+		let lineNo = place.lineNo;
+		if (mode === "callout") {
+			const line = editor.getLine(place.pos.line);
+			const lead = line.slice(0, place.pos.ch).trim() ? "\n" : "";
+			const trail = line.slice(place.pos.ch).trim() ? "\n" : "";
+			text = lead + buildCallout(link, quote) + trail;
+			lineNo = place.pos.line + 1 + (lead ? 1 : 0);
 		}
-		return true;
-	}
-
-	private insertWikilink(hit: Pick<HybridHit, "notePath" | "heading">): void {
-		const view = this.findMarkdownView();
-		if (!view) {
-			new Notice("A4P Sermon Desk: 마크다운 노트를 먼저 열어주세요");
-			return;
-		}
-		const { editor } = view;
-		const kept = this.keepSelectedText(editor);
-		// 선택한 글 바로 뒤에 붙일 때는 한 칸 띄운다.
-		const cur = editor.getCursor();
-		const prev = cur.ch > 0 ? editor.getLine(cur.line).charAt(cur.ch - 1) : "";
-		const lead = kept && prev !== "" && !/\s/.test(prev) ? " " : "";
-		editor.replaceSelection(lead + this.buildWikilink(hit));
-		new Notice(
-			kept
-				? "A4P Sermon Desk: 선택한 글 뒤에 링크 삽입됨 (선택한 글은 그대로)"
-				: "A4P Sermon Desk: 링크 삽입됨",
-		);
+		editor.replaceRange(text, place.pos);
+		const lines = text.split("\n");
+		const last = lines[lines.length - 1];
+		editor.setCursor({
+			line: place.pos.line + lines.length - 1,
+			ch: lines.length === 1 ? place.pos.ch + last.length : last.length,
+		});
+		return lineNo;
 	}
 
 	/**
-	 * 지도에서 링크를 넣을 편집 화면 — 지금 편집 중인 노트, 없으면 패널이 따라가던 노트.
+	 * 링크를 넣을 편집 화면 — 지금 편집 중인 노트, 없으면 패널이 따라가던 노트.
 	 * 그 노트가 닫혀 있으면 null(열려 있는 아무 노트에나 넣지 않는다).
 	 */
 	private findMapInsertView(): MarkdownView | null {
@@ -1912,11 +1995,23 @@ export class RecallView extends ItemView {
 		spec: MapNodeSpec,
 		reopen: () => void,
 	): void {
-		const notePath = spec.path;
 		if (!view?.file) {
 			new Notice("A4P Sermon Desk: 링크를 넣을 노트가 열려 있지 않습니다");
 			return;
 		}
+		this.confirmInsert(view, {
+			notePath: spec.path,
+			heading: null,
+			quote: () => this.mapQuoteText(spec),
+			preferred: this.host.settings.insertMode,
+			back: { label: "지도로 돌아가기", run: reopen },
+		});
+	}
+
+	/** 넣을 노트를 앞으로 가져와 자리를 보여 주고, 작은 띠로 「여기에 넣을까요?」(링크 | 콜아웃)를 물은 다음 넣는다. */
+	private confirmInsert(view: MarkdownView, req: InsertRequest): void {
+		const notePath = req.notePath;
+		if (!view.file) return;
 		this.insertBar?.dismiss();
 		const targetPath = view.file.path;
 		const { editor } = view;
@@ -1937,36 +2032,23 @@ export class RecallView extends ItemView {
 			view,
 			linkName: name,
 			getPlace: placeNow,
-			preferred: this.host.settings.insertMode,
+			preferred: req.preferred,
+			calloutHint: req.calloutHint,
 			insert: async (place, mode) => {
-				const link = this.buildWikilink(this.pathHit(notePath));
-				let text = place.prefix + link;
-				let lineNo = place.lineNo;
-				if (mode === "callout") {
-					// 콜아웃은 블록 — 자기 줄에서 시작하고, 뒤 글이 인용에 흡수되지 않게 줄을 끊는다.
-					const quote = await this.mapQuoteText(spec);
-					const line = editor.getLine(place.pos.line);
-					const lead = line.slice(0, place.pos.ch).trim() ? "\n" : "";
-					const trail = line.slice(place.pos.ch).trim() ? "\n" : "";
-					text = lead + buildCallout(link, quote) + trail;
-					lineNo = place.pos.line + 1 + (lead ? 1 : 0);
-				}
+				const link = this.buildWikilink(
+					{ notePath, heading: req.heading },
+					mode === "callout" ? req.calloutAlias : undefined,
+					targetPath,
+				);
+				const quote = mode === "callout" ? await req.quote() : "";
 				// 띠가 떠 있는 동안 그 칸에서 다른 노트를 열었으면 넣지 않는다.
 				if (view.file?.path !== targetPath) {
 					new Notice("A4P Sermon Desk: 넣을 노트가 바뀌어 넣지 않았습니다");
 					return null;
 				}
-				editor.replaceRange(text, place.pos);
-				// 커서를 넣은 글 뒤로 — 이어서 넣으면 그 뒤에 붙는다.
-				const lines = text.split("\n");
-				const last = lines[lines.length - 1];
-				editor.setCursor({
-					line: place.pos.line + lines.length - 1,
-					ch: lines.length === 1 ? place.pos.ch + last.length : last.length,
-				});
-				return lineNo;
+				return this.insertAt(editor, place, mode, link, quote);
 			},
-			backToMap: reopen,
+			back: req.back,
 			onDismiss: () => {
 				if (this.insertBar === bar) this.insertBar = null;
 			},

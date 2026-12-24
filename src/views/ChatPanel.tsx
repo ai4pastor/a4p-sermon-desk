@@ -444,7 +444,11 @@ function MarkdownBody(props: {
 		if (!el) return;
 		let cancelled = false;
 		const temp = document.createElement("div");
-		void MarkdownRenderer.render(props.app, props.text, temp, "", props.component)
+		// 렌더마다 따로 둔 수명 관리자 — 답이 바뀌거나 접히면 그때 그린 것을 내려놓는다(패널에 쌓이지 않게).
+		const child = new Component();
+		child.load();
+		props.component.addChild(child);
+		void MarkdownRenderer.render(props.app, props.text, temp, "", child)
 			.then(() => {
 				if (cancelled) return;
 				linkifyCitations(temp, props.citeMax, props.onCite);
@@ -454,6 +458,7 @@ function MarkdownBody(props: {
 			.catch(() => {});
 		return () => {
 			cancelled = true;
+			props.component.removeChild(child);
 			el.empty();
 		};
 	}, [props.text]);

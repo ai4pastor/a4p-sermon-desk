@@ -216,6 +216,18 @@ export default class WeightedRecallPlugin extends Plugin {
 			},
 		});
 
+		// 키보드만으로 결과를 고르고 넣기 — 검색 단축키 → 이 명령 → ↑↓ · Enter · ⌘/Ctrl+Enter.
+		this.addCommand({
+			id: "focus-results",
+			name: "검색 결과로 이동 (키보드로 고르기)",
+			callback: async () => {
+				const view = await this.openRecallView(true);
+				if (view && !view.focusFirstCard()) {
+					new Notice("A4P Sermon Desk: 아직 검색 결과가 없습니다");
+				}
+			},
+		});
+
 		this.addRibbonIcon("search", "설교 준비 데스크 열기", () => {
 			void this.openRecallView(true);
 		});

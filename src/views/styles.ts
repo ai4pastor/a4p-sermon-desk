@@ -2558,6 +2558,16 @@ export const WR_STYLES = `
 	display: flex;
 	gap: 4px;
 }
+.wr-card:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
+}
+.wr-empty-other {
+	display: block;
+	margin: 8px auto 0;
+	font-size: var(--font-ui-small);
+	cursor: pointer;
+}
 .wr-chat-action-btn {
 	padding: 4px 10px;
 	min-height: 24px;

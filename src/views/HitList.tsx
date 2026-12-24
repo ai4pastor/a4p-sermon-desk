@@ -177,9 +177,11 @@ function HitList(props: HitListProps) {
 					}`}
 				>
 					{internalHits.length === 0 ? (
-						<div class="wr-empty-section">
-							이 영역에 해당하는 자료가 없습니다
-						</div>
+						<EmptyTab
+							otherLabel="외부 자료"
+							otherCount={externalHits.length}
+							onShowOther={() => props.onTabChange("external")}
+						/>
 					) : (
 						internalHits.map((h, i) =>
 							renderCard(h, `int-${h.chunkId}`, i + 1, false),
@@ -192,9 +194,11 @@ function HitList(props: HitListProps) {
 					}`}
 				>
 					{externalHits.length === 0 ? (
-						<div class="wr-empty-section">
-							이 영역에 해당하는 자료가 없습니다
-						</div>
+						<EmptyTab
+							otherLabel="내 메모"
+							otherCount={internalHits.length}
+							onShowOther={() => props.onTabChange("internal")}
+						/>
 					) : (
 						externalHits.map((h, i) =>
 							renderCard(h, `ext-${h.chunkId}`, i + 1, false),
@@ -204,6 +208,38 @@ function HitList(props: HitListProps) {
 			</div>
 		</div>
 	);
+}
+
+/** 빈 탭 안내 — 다른 탭에 결과가 있으면 거기로 가는 단추를 함께 보여 준다. */
+function EmptyTab(props: {
+	otherLabel: string;
+	otherCount: number;
+	onShowOther: () => void;
+}) {
+	return (
+		<div class="wr-empty-section">
+			이 영역에 해당하는 자료가 없습니다
+			{props.otherCount > 0 ? (
+				<button class="wr-empty-other" onClick={props.onShowOther}>
+					{props.otherLabel}에 {props.otherCount}개 있습니다 — 보기
+				</button>
+			) : null}
+		</div>
+	);
+}
+
+/** ↑↓ — 화면에 보이는 앞·뒤 결과 카드로 초점을 옮긴다. */
+function focusSiblingCard(card: HTMLElement, dir: -1 | 1): void {
+	const root = card.closest(".wr-mount");
+	if (!root) return;
+	const cards = Array.from(
+		root.querySelectorAll<HTMLElement>(".wr-card"),
+	).filter((c) => c.offsetParent !== null);
+	const next = cards[cards.indexOf(card) + dir];
+	if (next) {
+		next.focus();
+		next.scrollIntoView({ block: "nearest" });
+	}
 }
 
 function ResizeHandle(props: { onDrag: (ratio: number) => void }) {
@@ -301,15 +337,18 @@ function HitCard(props: {
 	}
 
 	const folder = folderOf(hit.notePath);
-	const snippet = makeSnippet(hit.fullText, queryTerms);
+	// 카드 하나를 펼치거나 핀 비율을 끌 때마다 목록 전체가 다시 그려진다 — 글이 그대로면 다시 계산하지 않는다.
+	const snippet = useMemo(
+		() => makeSnippet(hit.fullText, queryTerms),
+		[hit.fullText, queryTerms],
+	);
 	// 형광 표시는 「키워드」를 켰을 때만 — 미리보기 위치(스니펫)는 늘 검색어 기준으로 고른다.
 	const markTerms = showMarks ? queryTerms : NO_TERMS;
 	const chips = (hit.matchedKeys ?? []).slice(0, MAX_KEY_CHIPS);
 	// 노트 태그(색인 접두에서) — 매칭 근거 칩과 겹치는 것은 빼고 무채색 칩으로.
 	const matchedKeySet = new Set((hit.matchedKeys ?? []).map((k) => k.key));
-	const noteTags = parseTagPrefix(hit.fullText).filter(
-		(t) => !matchedKeySet.has(t),
-	);
+	const allTags = useMemo(() => parseTagPrefix(hit.fullText), [hit.fullText]);
+	const noteTags = allTags.filter((t) => !matchedKeySet.has(t));
 	const ex = showAnalysis ? explainHit(hit, topScore) : null;
 	// 펼쳤을 때만 계산(그래프를 한두 번 훑는다) — 결과는 RecallView가 노트별로 기억한다.
 	const related = useMemo(
@@ -323,6 +362,27 @@ function HitCard(props: {
 			onClick={onToggle}
 			draggable={true}
 			onDragStart={onDragLink}
+			tabIndex={0}
+			role="button"
+			aria-expanded={expanded}
+			title="Enter: 펼치기 · ↑↓: 다른 결과 · ⌘/Ctrl+Enter: 노트에 넣기"
+			onKeyDown={(e) => {
+				// 카드 안의 단추·링크에서 누른 키는 그쪽 몫이다
+				if (e.target !== e.currentTarget) return;
+				if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+					e.preventDefault();
+					onInsertLink(e.altKey);
+				} else if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					onToggle();
+				} else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+					e.preventDefault();
+					focusSiblingCard(
+						e.currentTarget as HTMLElement,
+						e.key === "ArrowDown" ? 1 : -1,
+					);
+				}
+			}}
 		>
 			{isPinned && !expanded ? (
 				<span class="wr-pin-marker">📌</span>
@@ -892,12 +952,17 @@ function MarkdownPanel(props: {
 		if (!el) return;
 		let cancelled = false;
 		const temp = document.createElement("div");
+		// 렌더마다 따로 둔 수명 관리자 — 카드를 접거나 글이 바뀌면 그때 그린 것(임베드·코드 블록 등)을 내려놓는다.
+		// 패널 전체(props.component)에 붙이면 패널을 닫을 때까지 쌓인다.
+		const child = new Component();
+		child.load();
+		props.component.addChild(child);
 		void MarkdownRenderer.render(
 			props.app,
 			props.text,
 			temp,
 			props.sourcePath,
-			props.component,
+			child,
 		)
 			.then(() => {
 				if (cancelled) return;
@@ -910,6 +975,7 @@ function MarkdownPanel(props: {
 			.catch(() => {});
 		return () => {
 			cancelled = true;
+			props.component.removeChild(child);
 			el.empty();
 		};
 	}, [props.text, props.sourcePath, termsKey]);
