@@ -145,3 +145,18 @@ describe("loadOrCreateDb", () => {
 		expect(files.has(BAK)).toBe(false);
 	});
 });
+
+describe("loadOrCreateDb — 손상이 아닌 실패는 색인 파일을 치우지 않는다", () => {
+	it("파일을 읽지 못하면 그대로 실패하고 index.db는 그 자리에 남는다", async () => {
+		const files: Files = new Map([[DB, new Uint8Array([1]).buffer]]);
+		const adapter = makeAdapter(files);
+		adapter.readBinary = async () => {
+			throw new Error("EBUSY");
+		};
+		await expect(loadOrCreateDb(makePlugin(adapter))).rejects.toThrow(
+			/읽지 못했습니다/,
+		);
+		expect(files.has(DB)).toBe(true);
+		expect([...files.keys()].some((k) => k.includes("corrupt"))).toBe(false);
+	});
+});

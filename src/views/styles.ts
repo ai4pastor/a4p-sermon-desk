@@ -188,6 +188,21 @@ export const WR_STYLES = `
 .wr-filter-view .wr-chip-toggle {
 	margin-left: auto;
 }
+/* 「최근」(다시 찾기) 칩 — 분석 칩과 함께 오른쪽에 붙는다 */
+.wr-filter-view .wr-chip-history {
+	margin-left: auto;
+}
+.wr-filter-view .wr-chip-history + .wr-chip-toggle {
+	margin-left: 0;
+}
+.wr-root .wr-chip:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+.wr-root .wr-chip:disabled:hover {
+	background: var(--background-primary);
+	border-color: var(--background-modifier-border-hover);
+}
 /* 글자 크기(− 100% +) — 좁으면 통째로 다음 줄로 */
 .wr-tb-group-font {
 	flex: 0 0 auto;

@@ -67,6 +67,16 @@ function readSchemaVersion(db: Database): number {
 }
 
 /** 스키마를 최신으로. 버전 간 마이그레이션이 실제로 실행됐으면 true(호출부가 저장 예약). */
+/** 색인이 이 판보다 새 판의 플러그인으로 만들어짐 — 파일은 멀쩡하다(손상이 아니다). */
+export class NewerSchemaError extends Error {
+	constructor(current: number, supported: number) {
+		super(
+			`이 색인은 더 새 버전의 플러그인이 만든 것입니다(색인 ${current}판 · 이 플러그인 ${supported}판). 플러그인을 업데이트해 주세요 — 색인 파일은 그대로 두었습니다`,
+		);
+		this.name = "NewerSchemaError";
+	}
+}
+
 export function runMigrations(db: Database): boolean {
 	const current = readSchemaVersion(db);
 
@@ -78,9 +88,7 @@ export function runMigrations(db: Database): boolean {
 	if (current === SCHEMA_VERSION) return false;
 
 	if (current > SCHEMA_VERSION) {
-		throw new Error(
-			`[a4p-sermon-desk] DB schema version ${current} is newer than supported ${SCHEMA_VERSION}. Please update the plugin.`,
-		);
+		throw new NewerSchemaError(current, SCHEMA_VERSION);
 	}
 
 	let v = current;

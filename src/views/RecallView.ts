@@ -1,6 +1,7 @@
 import {
 	ItemView,
 	MarkdownView,
+	Menu,
 	Notice,
 	TFile,
 	WorkspaceLeaf,
@@ -136,6 +137,8 @@ interface CachedQuery {
 }
 
 const QUERY_CACHE_MAX = 50;
+const SEARCH_HISTORY_MAX = 8;
+const HISTORY_LABEL_CHARS = 28;
 
 /** 확인 띠를 거쳐 넣을 것 — 지도의 [노트에 넣기]와, 넣을 노트가 가려져 있을 때의 패널 [링크 삽입]. */
 interface InsertRequest {
@@ -207,6 +210,13 @@ export class RecallView extends ItemView {
 	private lastQueryCtx: { text: string; mode: QueryContext["mode"]; filePath: string } | null = null;
 	/** 마지막으로 실제 검색한 것(노트 경로 + 글) — 편집기와 패널을 오갈 때 같은 문단을 다시 찾지 않는다. */
 	private lastRunKey: string | null = null;
+	/** 최근에 찾은 글(새것이 앞) — 「최근」 칩에서 골라 다시 본다. 세션 동안만 기억한다. */
+	private searchHistory: {
+		text: string;
+		mode: QueryContext["mode"];
+		filePath: string;
+	}[] = [];
+	private historyChipEl: HTMLButtonElement | null = null;
 	/** [노트 열기 →]로 띄운 칸 — 다음 결과도 이 칸에서 연다(누를 때마다 화면을 더 쪼개지 않게). */
 	private resultLeaf: WorkspaceLeaf | null = null;
 	/** 렉시콘별 동의어 어간 인덱스 — synonyms 객체 참조가 바뀔 때만 재계산. */
@@ -324,6 +334,15 @@ export class RecallView extends ItemView {
 		this.fontGroupEl = viewRow.createDiv({
 			cls: "wr-tb-group wr-tb-group-font",
 		});
+		this.historyChipEl = viewRow.createEl("button", {
+			cls: "wr-chip wr-chip-history",
+		});
+		setIcon(this.historyChipEl, "history");
+		this.historyChipEl.createSpan({ text: "최근" });
+		this.historyChipEl.addEventListener("click", (e) =>
+			this.showHistoryMenu(e),
+		);
+		this.updateHistoryUI();
 		this.analysisChipEl = viewRow.createEl("button", {
 			cls: "wr-chip wr-chip-toggle",
 		});
@@ -482,6 +501,64 @@ export class RecallView extends ItemView {
 			query: { text, mode },
 			file,
 		});
+	}
+
+	/** 방금 찾은 글을 최근 목록 맨 앞에 — 같은 글은 한 번만, 여덟 개까지. */
+	private rememberSearch(ctx: QueryContext, filePath: string): void {
+		this.searchHistory = [
+			{ text: ctx.text, mode: ctx.mode, filePath },
+			...this.searchHistory.filter(
+				(h) => !(h.text === ctx.text && h.filePath === filePath),
+			),
+		].slice(0, SEARCH_HISTORY_MAX);
+		this.updateHistoryUI();
+	}
+
+	private updateHistoryUI(): void {
+		const el = this.historyChipEl;
+		if (!el) return;
+		// 지금 보고 있는 검색 말고 돌아갈 것이 있을 때만 눌린다
+		const n = this.searchHistory.length;
+		el.disabled = n < 2;
+		el.title =
+			n < 2
+				? "최근에 찾은 글이 여기에 모입니다 — 골라서 그 결과를 다시 봅니다"
+				: `최근에 찾은 글 ${n}개 — 골라서 그 결과를 다시 봅니다 (API 비용 없음)`;
+	}
+
+	/** 「최근」 칩 — 최근에 찾은 글 목록에서 골라 다시 찾는다(토큰·임베딩은 기억해 둔 것을 써서 API 비용 0). */
+	private showHistoryMenu(e: MouseEvent): void {
+		const menu = new Menu();
+		for (const h of this.searchHistory) {
+			const oneLine = h.text.replace(/\s+/g, " ").trim();
+			const label =
+				oneLine.length > HISTORY_LABEL_CHARS
+					? `${oneLine.slice(0, HISTORY_LABEL_CHARS)}…`
+					: oneLine;
+			const note =
+				h.filePath.replace(/\.md$/, "").split("/").pop() ?? h.filePath;
+			menu.addItem((item) =>
+				item
+					.setTitle(`${label} — ${note}`)
+					.setIcon(h.mode === "selection" ? "text-select" : "pilcrow")
+					.onClick(() => {
+						const file = this.app.vault.getAbstractFileByPath(h.filePath);
+						if (!(file instanceof TFile)) {
+							new Notice(
+								"A4P Sermon Desk: 그 글을 찾았던 노트가 없어졌습니다",
+							);
+							return;
+						}
+						this.setViewMode("search");
+						this.searchWithText(
+							h.text,
+							file,
+							h.mode === "paragraph" ? "paragraph" : "selection",
+						);
+					}),
+			);
+		}
+		menu.showAtMouseEvent(e);
 	}
 
 	/** 지금 편집기의 선택·문단이 마지막으로 검색한 것과 같은가(같으면 다시 찾을 까닭이 없다). */
@@ -986,6 +1063,7 @@ export class RecallView extends ItemView {
 			`${this.modeLabel(ctx.mode)} 검색 중… (${file.basename})`,
 		);
 		this.lastRunKey = `${file.path}\u0000${ctx.text}`;
+		this.rememberSearch(ctx, file.path);
 
 		try {
 			const apiKey = this.host.settings.openaiApiKey;

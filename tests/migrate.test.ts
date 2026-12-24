@@ -184,7 +184,7 @@ describe("runMigrations v2 → v3 (렉시콘 테이블)", () => {
 		const db = new SQL.Database();
 		try {
 			db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '99');");
-			expect(() => runMigrations(db)).toThrow(/newer than supported/);
+			expect(() => runMigrations(db)).toThrow(/더 새 버전의 플러그인/);
 		} finally {
 			db.close();
 		}

@@ -24,6 +24,19 @@ function bakPath(plugin: Plugin): string {
 	return normalizePath(`${plugin.manifest.dir}/${BAK_FILENAME}`);
 }
 
+/** 이보다 새 .tmp는 고아로 보지 않는다(다른 인스턴스가 지금 쓰는 중일 수 있다). */
+const TMP_ORPHAN_MIN_AGE_MS = 10 * 60_000;
+
+/** 색인 파일은 멀쩡한데 지금 열 수 없는 경우 — 더 새 판의 색인, 메모리 부족. */
+function isNotCorruption(e: unknown): boolean {
+	if (!(e instanceof Error)) return false;
+	if (e.name === "NewerSchemaError") return true;
+	return (
+		e instanceof RangeError ||
+		/out of memory|allocation failed|cannot enlarge memory/i.test(e.message)
+	);
+}
+
 /** onMigrated: 스키마 마이그레이션이 실행됐을 때(파일에 아직 반영 안 됨) — 호출부가 dirty 표시. */
 export async function loadOrCreateDb(
 	plugin: Plugin,
@@ -41,6 +54,10 @@ export async function loadOrCreateDb(
 			const base = file.substring(file.lastIndexOf("/") + 1);
 			if (!base.startsWith(TMP_PREFIX)) continue;
 			try {
+				// 방금 만들어진 .tmp는 지우지 않는다 — 플러그인을 다시 불러올 때, 아직 저장 중인 옛 인스턴스의
+				// 파일일 수 있다(지우면 그 저장이 실패한다). 시각을 알 수 없으면 예전처럼 지운다.
+				const st = await adapter.stat?.(file);
+				if (st && Date.now() - st.mtime < TMP_ORPHAN_MIN_AGE_MS) continue;
 				await adapter.remove(file);
 			} catch (e) {
 				console.warn("[a4p-sermon-desk] 고아 .tmp 제거 실패", e);
@@ -61,13 +78,24 @@ export async function loadOrCreateDb(
 	}
 
 	if (await adapter.exists(path)) {
+		// 파일을 읽지 못한 것(권한·동기화 중·메모리 부족)은 손상이 아니다 — 색인 파일을 치우지 않고
+		// 그대로 실패시킨다(호출자가 「불러오지 못했습니다」로 알린다). 예전에는 어떤 예외든 손상으로 보고
+		// index.db를 옆으로 치운 뒤 빈 색인으로 시작해, 멀쩡한 색인과 임베딩을 잃을 수 있었다.
+		let bytes: Uint8Array;
 		try {
-			const db = new SQL.Database(
-				new Uint8Array(await adapter.readBinary(path)),
+			bytes = new Uint8Array(await adapter.readBinary(path));
+		} catch (e) {
+			throw new Error(
+				`색인 파일을 읽지 못했습니다(${(e as Error).message}) — 파일은 그대로 두었습니다. 옵시디언을 다시 시작해 보세요`,
 			);
+		}
+		try {
+			const db = new SQL.Database(bytes);
 			if (runMigrations(db)) onMigrated?.();
 			return db;
 		} catch (e) {
+			// 더 새 판이 만든 색인(플러그인을 예전 판으로 되돌린 경우)·메모리 부족도 손상이 아니다.
+			if (isNotCorruption(e)) throw e;
 			console.error("[a4p-sermon-desk] index.db 로드 실패, 재생성", e);
 			const backup = normalizePath(
 				`${plugin.manifest.dir}/index.db.corrupt-${Date.now()}`,
@@ -99,7 +127,8 @@ export async function loadOrCreateDb(
 				}
 			}
 			new Notice(
-				"A4P Sermon Desk: 색인 파일이 손상되어 새로 만들었습니다. 설정 → A4P Sermon Desk → 기본 탭의 [색인 업데이트]를 눌러 주세요.",
+				`A4P Sermon Desk: 색인 파일을 열 수 없어 새로 만들었습니다. 설정 → A4P Sermon Desk → 기본 탭의 [색인 업데이트]를 눌러 주세요. (열지 못한 파일은 플러그인 폴더에 ${backup.split("/").pop()}로 남겼습니다)`,
+				15000,
 			);
 		}
 	}
