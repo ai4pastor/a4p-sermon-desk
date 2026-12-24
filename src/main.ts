@@ -29,7 +29,7 @@ import {
 	type CompactResult,
 } from "./db/persistence";
 import {
-	AUTO_INDEX_MAX_NOTES,
+	AUTO_INDEX_MAX_CHUNKS,
 	retokenizeAllChunks,
 	runIndex,
 } from "./indexer/indexer";
@@ -139,6 +139,11 @@ export default class WeightedRecallPlugin extends Plugin {
 	private autoIndexTimer: number | null = null;
 	/** 자동 반영이 도는 중 — 그 사이 누른 버튼의 안내에 까닭을 적는다 */
 	private autoIndexing = false;
+	/**
+	 * 밀린 일이 많아 자동 반영이 물러났다 — [색인 업데이트]로 밀린 것을 한 번 처리할 때까지 자동으로는 다시
+	 * 살피지 않는다(노트를 고칠 때마다 수백 개를 읽어 보고 또 물러나는 일을 되풀이하지 않게). 상태 카드가 버튼을 권한다.
+	 */
+	autoIndexGaveUp = false;
 	/** 자동 임베딩이 실패한 뒤 이 시각까지는 다시 부르지 않는다(키 한도 소진 등 — 글을 멈출 때마다 실패를 되풀이하지 않게) */
 	private autoEmbedBlockedUntil = 0;
 	/** DB가 바뀔 때마다 오르는 번호 — 저장하는 사이에 들어온 변경을 '저장됨'으로 잘못 표시하지 않게 */
@@ -781,6 +786,7 @@ export default class WeightedRecallPlugin extends Plugin {
 	 */
 	private async runAutoIndex(): Promise<void> {
 		if (this.unloaded || !this.settings.autoIndex) return;
+		if (this.autoIndexGaveUp) return;
 		const db = this.db;
 		if (!db) return;
 		if (this.busy) {
@@ -791,9 +797,13 @@ export default class WeightedRecallPlugin extends Plugin {
 		this.autoIndexing = true;
 		try {
 			const r = await runIndex(this.app, db, this.settings, {
-				quietMax: AUTO_INDEX_MAX_NOTES,
+				quietMax: AUTO_INDEX_MAX_CHUNKS,
 				protectedFp: this.protectedFp(),
 			});
+			if (r.skipped === "many") {
+				this.autoIndexGaveUp = true;
+				this.settingTab?.refreshIfIdle();
+			}
 			if (r.skipped || r.added + r.updated + r.removed === 0) return;
 			this.markDbDirty();
 			this.scheduleSave(AUTO_SAVE_DELAY_MS);
@@ -1280,6 +1290,8 @@ export default class WeightedRecallPlugin extends Plugin {
 				// 바뀐 노트가 없으면 큰 index.db를 다시 쓰지 않는다
 				if (result.changedDb || wasDirty) await this.persistDb();
 				else this.dbDirty = false;
+				// 밀린 것을 처리했다 — 자동 반영이 다시 살핀다
+				this.autoIndexGaveUp = false;
 				progress.hide();
 				if (result.mode === "full") {
 					new Notice(

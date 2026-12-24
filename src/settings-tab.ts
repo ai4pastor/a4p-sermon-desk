@@ -66,6 +66,7 @@ import {
 import { isCompactAvailable } from "./db/compact";
 import { countChanged, countUnindexed, scanVault } from "./indexer/scanner";
 import {
+	AUTO_INDEX_MAX_CHUNKS,
 	AUTO_INDEX_MAX_NOTES,
 	readRetokenizeProgress,
 } from "./indexer/indexer";
@@ -154,6 +155,19 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	/** 열려 있으면 다시 그린다 — 지연 로드가 끝났을 때 '불러오는 중' 안내를 걷어낸다. */
 	refreshIfShown(): void {
 		if (this.shown) this.display();
+	}
+
+	/**
+	 * 뒤에서 도는 일(자동 반영)이 상태 카드를 바꿨을 때 — 기본 탭을 보고 있고 입력 중이 아닐 때만 다시 그린다
+	 * (글자를 치는 중에 화면을 다시 그리면 입력이 날아간다).
+	 */
+	refreshIfIdle(): void {
+		if (!this.shown || this.tab !== "basic") return;
+		const active = this.containerEl.ownerDocument.activeElement;
+		if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+			return;
+		}
+		this.display();
 	}
 
 	/**
@@ -302,7 +316,10 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			if (missing > 0) why.push(`아직 읽지 않은 노트 ${count(missing)}개`);
 			if (changed > 0) why.push(`고친 노트 ${count(changed)}개`);
 			// 자동 반영이 곧 처리할 만큼이면 권하기만 하고, 많으면(자동으로 하지 않는 양) 버튼을 강조한다
-			const soon = s.autoIndex && missing + changed <= AUTO_INDEX_MAX_NOTES;
+			const soon =
+				s.autoIndex &&
+				!plugin.autoIndexGaveUp &&
+				missing + changed <= AUTO_INDEX_MAX_NOTES;
 			say(
 				soon ? "ok" : "warn",
 				soon
@@ -833,7 +850,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		new Setting(el)
 			.setName("고친 노트 자동 반영")
 			.setDesc(
-				`켜면(기본) 노트를 새로 쓰거나 고친 뒤 1분쯤 조용하면 그 노트만 알아서 다시 읽습니다 — 고친 문단만 다시 읽고, API 키가 있으면 그 문단만 임베딩합니다(문단 하나에 0.1원 안팎). 한꺼번에 ${AUTO_INDEX_MAX_NOTES}개 넘게 바뀌었거나 폴더·주제어 목록을 바꾼 뒤에는 자동으로 하지 않고 ‘기본’ 탭의 [색인 업데이트]를 기다립니다. 끄면 [색인 업데이트]를 누를 때만 반영합니다.`,
+				`켜면(기본) 노트를 새로 쓰거나 고친 뒤 1분쯤 조용하면 그 노트만 알아서 다시 읽습니다 — 고친 문단만 다시 읽고, API 키가 있으면 그 문단만 임베딩합니다(문단 하나에 0.1원 안팎). 새로 읽을 문단이 한꺼번에 ${AUTO_INDEX_MAX_CHUNKS}개를 넘거나(노트를 많이 들여온 뒤 등) 폴더·주제어 목록·보호 단어를 바꾼 뒤에는 자동으로 하지 않고 ‘기본’ 탭의 [색인 업데이트]를 기다립니다. 끄면 [색인 업데이트]를 누를 때만 반영합니다.`,
 			)
 			.addToggle((toggle) => {
 				toggle

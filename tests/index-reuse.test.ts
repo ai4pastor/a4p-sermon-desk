@@ -254,6 +254,26 @@ describe("runIndex — 조용한 자동 반영(quietMax)", () => {
 		m.close();
 	});
 
+	it("상한은 노트 수가 아니라 새로 분석할 문단 수 — 글이 그대로인 노트는 몇 개든 반영한다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		const body = (i: number) => `# 가\n\n노트 ${i} 첫 글\n\n# 나\n\n노트 ${i} 둘째 글\n`;
+		for (let i = 0; i < 6; i++) v.write(`s/n${i}.md`, body(i));
+		await runIndex(v.app, m.db, settings);
+		// 여섯 개 모두 수정 시각만 바뀜(속성만 고친 경우처럼 글은 그대로) + 하나는 한 문단을 고침
+		for (let i = 0; i < 5; i++) v.write(`s/n${i}.md`, body(i));
+		v.write("s/n5.md", body(5).replace("노트 5 둘째 글", "노트 5 고친 글"));
+		tok.calls = [];
+		const tight = await runIndex(v.app, m.db, settings, { quietMax: 0 });
+		expect(tight.skipped).toBe("many");
+		expect(tok.calls).toHaveLength(0);
+		const r = await runIndex(v.app, m.db, settings, { quietMax: 1 });
+		expect(r.skipped).toBeUndefined();
+		expect(r).toMatchObject({ updated: 6, chunks: 12, reusedChunks: 11 });
+		expect(tok.calls).toHaveLength(1);
+		m.close();
+	});
+
 	it("폴더 설정이 바뀌어 있으면 물러난다(범위가 바뀌는 일은 버튼으로)", async () => {
 		const m = await makeMiniDb();
 		const v = fakeVault();

@@ -36,8 +36,16 @@ import {
  */
 export const INDEX_ALGO_VERSION = 2;
 
-/** 한 번에 자동 반영할 노트 수 — 넘으면(동기화로 수백 개가 한꺼번에 바뀐 경우 등) [색인 업데이트]를 기다린다. */
-export const AUTO_INDEX_MAX_NOTES = 30;
+/**
+ * 자동 반영이 한 번에 살펴보는 노트 수 — 새로 생기거나 바뀐 노트가 이보다 많으면(동기화로 수백 개가
+ * 한꺼번에 바뀐 경우 등) 파일을 읽어 보지도 않고 [색인 업데이트]를 기다린다.
+ */
+export const AUTO_INDEX_MAX_NOTES = 300;
+/**
+ * 자동 반영이 한 번에 새로 분석하는 문단(청크) 수 — 분석기가 문단 하나에 0.1~0.5초라 이만큼이면 30초 안팎의
+ * 뒤 작업이다. 속성(frontmatter)만 바뀐 노트는 글이 그대로라 0으로 센다 — 노트 수가 아니라 실제 일의 양으로 정한다.
+ */
+export const AUTO_INDEX_MAX_CHUNKS = 120;
 
 export interface SlowChunkInfo {
 	path: string;
@@ -92,12 +100,18 @@ export interface IndexOptions {
 	/** 현재 보호 단어 목록 — 지문과 함께 기록해 두면 나중에 뺀 단어를 알아낼 수 있다. */
 	protectedTerms?: readonly string[];
 	/**
-	 * 자동 반영용 — 새로 쓰거나 고친 노트(와 사라진 노트)가 이 수 이하일 때만 조용히 반영한다.
-	 * 전체를 다시 만들어야 하거나 폴더 설정·주제어 목록이 바뀌었거나 바뀐 노트가 이보다 많으면
-	 * 아무것도 하지 않고 skipped로 알린다(오래 걸리거나 범위가 바뀌는 일은 쓰는 사람이
-	 * [색인 업데이트]를 눌렀을 때만). 바뀐 노트가 없으면 색인에 손대지 않고 돌아온다.
+	 * 자동 반영용 — 새로 분석해야 하는 문단(청크)이 이 수 이하일 때만 조용히 반영한다(글이 그대로라
+	 * 물려받는 문단은 세지 않는다). 전체를 다시 만들어야 하거나 폴더 설정·주제어 목록·보호 단어가 바뀌었거나
+	 * 바뀐 노트가 AUTO_INDEX_MAX_NOTES보다 많거나 새 문단이 이보다 많으면 아무것도 하지 않고 skipped로 알린다
+	 * (오래 걸리거나 범위가 바뀌는 일은 쓰는 사람이 [색인 업데이트]를 눌렀을 때만).
+	 * 바뀐 노트가 없으면 색인에 손대지 않고 돌아온다.
 	 */
 	quietMax?: number;
+}
+
+/** 청크 글 앞에 붙는 색인용 태그 접두 — 태그로도 어휘·의미 검색에 걸리게 한다. */
+function tagPrefixOf(tags: string[]): string {
+	return tags.length > 0 ? `[태그: ${tags.join(", ")}] ` : "";
 }
 
 /** 바뀐 것이 없는 결과(자동 반영이 물러날 때) — timings는 비어 있다. */
@@ -203,14 +217,39 @@ export async function runIndex(
 		removedPaths = [...existing.keys()].filter((p) => !seen.has(p));
 	}
 	if (quiet) {
-		const max = options.quietMax ?? 0;
-		if (toIndex.length > max || removedPaths.length > max) {
-			return skippedResult("many", unchangedRecs.length);
-		}
 		if (toIndex.length === 0 && removedPaths.length === 0) {
 			const none = skippedResult("many", unchangedRecs.length);
 			delete none.skipped;
 			return none;
+		}
+		if (
+			toIndex.length > AUTO_INDEX_MAX_NOTES ||
+			removedPaths.length > AUTO_INDEX_MAX_NOTES
+		) {
+			return skippedResult("many", unchangedRecs.length);
+		}
+		// 실제로 새로 분석해야 하는 문단 수를 먼저 센다(색인은 건드리지 않고 읽기만) — 속성만 바뀐 노트
+		// 수십 개는 일이 거의 없고, 긴 새 노트 몇 개는 일이 많다. 넘으면 물러난다.
+		const max = options.quietMax ?? 0;
+		const updatedNow = new Set(updatedPaths);
+		let fresh = 0;
+		for (let i = 0; i < toIndex.length; i++) {
+			const rec = toIndex[i];
+			const file = app.vault.getAbstractFileByPath(rec.path);
+			if (!(file instanceof TFile)) continue;
+			const parsed = await parseFile(app, file, indexLexicons);
+			const prefix = tagPrefixOf(parsed.tags);
+			const old = updatedNow.has(rec.path)
+				? collectOldChunks(db, rec.path).byKey
+				: null;
+			for (const chunk of chunkBody(parsed.body)) {
+				if (old && takeOldChunk(old, chunk.heading, prefix + chunk.text) !== null) {
+					continue;
+				}
+				fresh++;
+			}
+			if (fresh > max) return skippedResult("many", unchangedRecs.length);
+			if (i % 20 === 19) await new Promise((r) => setTimeout(r, 0));
 		}
 	}
 	const total =
@@ -321,10 +360,7 @@ export async function runIndex(
 			const chunks = chunkBody(parsed.body);
 			timings.chunkMs += performance.now() - t;
 
-			const tagPrefix =
-				parsed.tags.length > 0
-					? `[태그: ${parsed.tags.join(", ")}] `
-					: "";
+			const tagPrefix = tagPrefixOf(parsed.tags);
 
 			for (const chunk of chunks) {
 				const chunkText = tagPrefix + chunk.text;
