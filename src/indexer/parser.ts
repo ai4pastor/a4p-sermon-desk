@@ -23,9 +23,20 @@ export async function parseFile(
 	lexicons: IndexLexicon[],
 ): Promise<ParsedNote> {
 	const content = await app.vault.cachedRead(file);
+	return { ...parseNoteMeta(app, file, lexicons), body: stripFrontmatter(content) };
+}
+
+/**
+ * 본문을 읽지 않고 속성·태그·링크(metadataCache)만으로 얻는 것 — 주제어 목록만 바뀌었을 때
+ * 바뀌지 않은 노트들의 키를 다시 맞추는 데 쓴다(노트가 2만 개면 파일 2만 개를 읽지 않아도 된다).
+ */
+export function parseNoteMeta(
+	app: App,
+	file: TFile,
+	lexicons: IndexLexicon[],
+): Omit<ParsedNote, "body"> {
 	const cache = app.metadataCache.getFileCache(file);
 	const frontmatter = (cache?.frontmatter ?? {}) as Record<string, unknown>;
-	const body = stripFrontmatter(content);
 	const rawTags = cache ? (getAllTags(cache) ?? []) : [];
 	const tags = Array.from(
 		new Set(rawTags.map((t) => t.replace(/^#/, "").trim()).filter(Boolean)),
@@ -48,7 +59,6 @@ export async function parseFile(
 
 	return {
 		frontmatter,
-		body,
 		tags,
 		lexiconKeys: keys.lexiconKeys,
 		tagKeys: keys.tagKeys,

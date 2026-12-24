@@ -18,7 +18,7 @@ import {
 	RETOKENIZE_PROGRESS_KEY,
 } from "../db/meta";
 import { countOccurrences, protectedFingerprint } from "../morpheme/protected";
-import { parseFile } from "./parser";
+import { parseFile, parseNoteMeta } from "./parser";
 import { chunkBody } from "./chunker";
 import { tokenize } from "../morpheme";
 import { toIndexLexicons } from "./note-keys";
@@ -466,7 +466,8 @@ export async function runIndex(
 					const rec = unchangedRecs[i];
 					const file = app.vault.getAbstractFileByPath(rec.path);
 					if (!(file instanceof TFile)) continue;
-					const parsed = await parseFile(app, file, indexLexicons);
+					// 키는 속성·태그·링크에서만 나온다 — 본문은 읽지 않는다.
+					const parsed = parseNoteMeta(app, file, indexLexicons);
 					delDoc.run([rec.path]);
 					delTag.run([rec.path]);
 					for (const { lexiconId, key } of parsed.lexiconKeys) {

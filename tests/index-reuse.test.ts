@@ -35,17 +35,23 @@ const settings = normalizeSettings({
 /** 볼트 대역 — 경로 → 글. write가 mtime·size를 바꾼다. */
 function fakeVault() {
 	const files = new Map<string, { file: TFile; content: string }>();
+	/** cachedRead로 본문을 읽은 경로(차례대로). */
+	const reads: string[] = [];
 	let clock = 1;
 	const app = {
 		vault: {
 			getMarkdownFiles: () => [...files.values()].map((f) => f.file),
 			getAbstractFileByPath: (p: string) => files.get(p)?.file ?? null,
-			cachedRead: async (f: TFile) => files.get(f.path)?.content ?? "",
+			cachedRead: async (f: TFile) => {
+				reads.push(f.path);
+				return files.get(f.path)?.content ?? "";
+			},
 		},
 		metadataCache: { getFileCache: () => null },
 	} as unknown as App;
 	return {
 		app,
+		reads,
 		write(path: string, content: string) {
 			const prev = files.get(path);
 			const file = prev?.file ?? new TFile();
@@ -346,6 +352,37 @@ describe("runIndex — 조용한 자동 반영은 보호 단어가 바뀌어 있
 		});
 		expect(done.skipped).toBeUndefined();
 		expect(done).toMatchObject({ updated: 1, reusedChunks: 2 });
+		m.close();
+	});
+});
+
+describe("runIndex — 주제어 목록만 바뀌었을 때", () => {
+	it("바뀌지 않은 노트는 본문을 읽지 않고 키만 다시 맞춘다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.write("s/b.md", "# 비\n\n비 노트 글\n");
+		await runIndex(v.app, m.db, settings);
+		const withLexicon = normalizeSettings({
+			...settings,
+			lexicons: [
+				{
+					id: "lx",
+					name: "교리",
+					fields: ["doctrine"],
+					domain: "신학",
+					raw: "[[칭의]]",
+					keywords: ["칭의"],
+					synonyms: {},
+				},
+			],
+		});
+		v.reads.length = 0;
+		tok.calls = [];
+		const r = await runIndex(v.app, m.db, withLexicon);
+		expect(r).toMatchObject({ mode: "incremental", unchanged: 2, changedDb: true });
+		expect(v.reads).toEqual([]);
+		expect(tok.calls).toHaveLength(0);
 		m.close();
 	});
 });
