@@ -37,6 +37,53 @@ function isNotCorruption(e: unknown): boolean {
 	);
 }
 
+/**
+ * 같은 창에서 이 플러그인의 앞선 인스턴스가 하던 저장 줄의 끝 — 플러그인을 다시 불러오거나 업데이트하면
+ * 옛 인스턴스의 마지막 저장(unload)과 새 인스턴스의 불러오기가 겹친다. 모듈은 인스턴스마다 새로 만들어지므로
+ * 줄의 끝을 창(globalThis)에 걸어 두고 이어받는다.
+ */
+const SHARED = globalThis as { __a4pSermonDeskSaves?: Promise<unknown> };
+
+/** 다른 인스턴스가 index.db를 바꾸는 찰나를 넘기기 위한 재시도(횟수 × 간격 ≈ 3초). */
+const LOAD_RETRIES = 10;
+let loadRetryMs = 300;
+/** 테스트에서 기다림을 줄인다. */
+export function setLoadRetryMsForTests(ms: number): void {
+	loadRetryMs = ms;
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * 고아 .tmp 정리(구버전 고정명 포함 prefix 매칭).
+ * @returns 방금 만들어진 .tmp가 남아 있으면 true — 다른 인스턴스가 지금 저장하는 중일 수 있다.
+ */
+async function sweepTmp(plugin: Plugin): Promise<boolean> {
+	const adapter = plugin.app.vault.adapter;
+	let fresh = false;
+	try {
+		const listing = await adapter.list(normalizePath(`${plugin.manifest.dir}`));
+		for (const file of listing.files) {
+			const base = file.substring(file.lastIndexOf("/") + 1);
+			if (!base.startsWith(TMP_PREFIX)) continue;
+			try {
+				// 방금 만들어진 .tmp는 지우지 않는다 — 플러그인을 다시 불러올 때, 아직 저장 중인 옛 인스턴스의
+				// 파일일 수 있다(지우면 그 저장이 실패한다). 시각을 알 수 없으면 예전처럼 지운다.
+				const st = await adapter.stat?.(file);
+				if (st && Date.now() - st.mtime < TMP_ORPHAN_MIN_AGE_MS) {
+					fresh = true;
+					continue;
+				}
+				await adapter.remove(file);
+			} catch (e) {
+				console.warn("[a4p-sermon-desk] 고아 .tmp 제거 실패", e);
+			}
+		}
+	} catch (e) {
+		console.warn("[a4p-sermon-desk] 고아 .tmp 조회 실패", e);
+	}
+	return fresh;
+}
+
 /** onMigrated: 스키마 마이그레이션이 실행됐을 때(파일에 아직 반영 안 됨) — 호출부가 dirty 표시. */
 export async function loadOrCreateDb(
 	plugin: Plugin,
@@ -47,48 +94,57 @@ export async function loadOrCreateDb(
 	const path = dbPath(plugin);
 	const bak = bakPath(plugin);
 
-	// 이전 저장이 실패하며 남긴 고아 .tmp 정리 (구버전 고정명 포함 prefix 매칭)
-	try {
-		const listing = await adapter.list(normalizePath(`${plugin.manifest.dir}`));
-		for (const file of listing.files) {
-			const base = file.substring(file.lastIndexOf("/") + 1);
-			if (!base.startsWith(TMP_PREFIX)) continue;
+	// 앞선 인스턴스의 저장이 끝난 뒤에 읽는다(다시 불러오기·업데이트 직후). 이 인스턴스의 저장도 그 뒤에 줄 선다.
+	const prior = SHARED.__a4pSermonDeskSaves;
+	if (prior) {
+		await prior.catch(() => {});
+		saveChain = saveChain.then(() => prior.catch(() => {}));
+	}
+
+	// 저장은 「index.db → .bak, 그다음 .tmp → index.db」 순서라 그 사이 찰나에는 index.db가 없다.
+	// 그 순간을 「색인 없음」으로 읽으면 빈 색인으로 시작하게 되므로(실제로 겪음 — 디스크의 파일은 멀쩡한데
+	// 화면은 「노트를 읽어 들이세요」), 저장 중인 흔적(방금 만든 .tmp)이 있으면 잠깐 기다렸다 다시 본다.
+	let bytes: Uint8Array | null = null;
+	for (let attempt = 0; ; attempt++) {
+		const savingNow = await sweepTmp(plugin);
+		if (await adapter.exists(path)) {
 			try {
-				// 방금 만들어진 .tmp는 지우지 않는다 — 플러그인을 다시 불러올 때, 아직 저장 중인 옛 인스턴스의
-				// 파일일 수 있다(지우면 그 저장이 실패한다). 시각을 알 수 없으면 예전처럼 지운다.
-				const st = await adapter.stat?.(file);
-				if (st && Date.now() - st.mtime < TMP_ORPHAN_MIN_AGE_MS) continue;
-				await adapter.remove(file);
+				bytes = new Uint8Array(await adapter.readBinary(path));
+				break;
 			} catch (e) {
-				console.warn("[a4p-sermon-desk] 고아 .tmp 제거 실패", e);
+				// 읽는 순간 파일이 바뀌는 중이었을 수 있다 — 잠깐 뒤 다시. 끝내 못 읽으면 손상이 아니라
+				// 「불러오지 못함」이다(권한·동기화 중·메모리 부족): 색인 파일을 치우지 않고 그대로 실패시킨다.
+				// 예전에는 어떤 예외든 손상으로 보고 index.db를 옆으로 치운 뒤 빈 색인으로 시작했다.
+				if (attempt < LOAD_RETRIES) {
+					await sleep(loadRetryMs);
+					continue;
+				}
+				throw new Error(
+					`색인 파일을 읽지 못했습니다(${(e as Error).message}) — 파일은 그대로 두었습니다. 옵시디언을 다시 시작해 보세요`,
+				);
 			}
 		}
-	} catch (e) {
-		console.warn("[a4p-sermon-desk] 고아 .tmp 조회 실패", e);
+		if (savingNow && attempt < LOAD_RETRIES) {
+			await sleep(loadRetryMs);
+			continue;
+		}
+		// 이전 저장이 교체 도중 중단돼 index.db가 사라지고 .bak만 남은 경우 복구
+		if (await adapter.exists(bak)) {
+			console.warn("[a4p-sermon-desk] index.db 없음 — .bak에서 복구합니다");
+			let recovered = false;
+			try {
+				await adapter.rename(bak, path);
+				recovered = true;
+			} catch (e) {
+				console.error("[a4p-sermon-desk] .bak 복구 실패", e);
+			}
+			// 복구했으면 다음 바퀴에서 읽는다(기다림을 다 쓴 뒤여도). 실패했으면 남은 횟수만큼만 다시 본다.
+			if (recovered || attempt < LOAD_RETRIES) continue;
+		}
+		break;
 	}
 
-	// 이전 저장이 교체 도중 중단돼 index.db가 사라지고 .bak만 남은 경우 복구
-	if (!(await adapter.exists(path)) && (await adapter.exists(bak))) {
-		console.warn("[a4p-sermon-desk] index.db 없음 — .bak에서 복구합니다");
-		try {
-			await adapter.rename(bak, path);
-		} catch (e) {
-			console.error("[a4p-sermon-desk] .bak 복구 실패", e);
-		}
-	}
-
-	if (await adapter.exists(path)) {
-		// 파일을 읽지 못한 것(권한·동기화 중·메모리 부족)은 손상이 아니다 — 색인 파일을 치우지 않고
-		// 그대로 실패시킨다(호출자가 「불러오지 못했습니다」로 알린다). 예전에는 어떤 예외든 손상으로 보고
-		// index.db를 옆으로 치운 뒤 빈 색인으로 시작해, 멀쩡한 색인과 임베딩을 잃을 수 있었다.
-		let bytes: Uint8Array;
-		try {
-			bytes = new Uint8Array(await adapter.readBinary(path));
-		} catch (e) {
-			throw new Error(
-				`색인 파일을 읽지 못했습니다(${(e as Error).message}) — 파일은 그대로 두었습니다. 옵시디언을 다시 시작해 보세요`,
-			);
-		}
+	if (bytes) {
 		try {
 			const db = new SQL.Database(bytes);
 			if (runMigrations(db)) onMigrated?.();
@@ -144,6 +200,8 @@ let saveChain: Promise<unknown> = Promise.resolve();
 function enqueue<T>(job: () => Promise<T>): Promise<T> {
 	const next = saveChain.then(job);
 	saveChain = next.catch(() => {});
+	// 다음 인스턴스(다시 불러오기·업데이트 뒤)가 이 저장이 끝나기를 기다릴 수 있게 창에 걸어 둔다
+	SHARED.__a4pSermonDeskSaves = saveChain;
 	return next;
 }
 

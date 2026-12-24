@@ -10,13 +10,20 @@ vi.mock("obsidian", () => ({
 vi.mock("../src/db/sqljs-loader", () => ({
 	loadSqlJs: async () => ({
 		Database: class {
-			constructor(_bytes?: Uint8Array) {}
+			/** 파일에서 열었으면 그 바이트, 새로 만든 빈 색인이면 undefined. */
+			constructor(public bytes?: Uint8Array) {}
 		},
 	}),
 }));
 vi.mock("../src/db/migrate", () => ({ runMigrations: () => {} }));
 
-import { saveDb, loadOrCreateDb } from "../src/db/persistence";
+import {
+	saveDb,
+	loadOrCreateDb,
+	setLoadRetryMsForTests,
+} from "../src/db/persistence";
+
+setLoadRetryMsForTests(1);
 
 const DIR = ".obsidian/plugins/a4p-sermon-desk";
 const DB = `${DIR}/index.db`;
@@ -143,6 +150,84 @@ describe("loadOrCreateDb", () => {
 
 		expect(bytesAt(files, DB)).toEqual([1]);
 		expect(files.has(BAK)).toBe(false);
+	});
+});
+
+describe("loadOrCreateDb — 다른 인스턴스의 저장과 겹칠 때(다시 불러오기·업데이트 직후)", () => {
+	const loaded = (db: Database) =>
+		(db as unknown as { bytes?: Uint8Array }).bytes;
+
+	it("index.db가 바뀌는 찰나(index.db 없음 · .bak와 방금 만든 .tmp 있음)에 빈 색인으로 시작하지 않는다", async () => {
+		// 옛 인스턴스의 저장이 「index.db → .bak」까지 하고 「.tmp → index.db」 직전인 상태
+		const TMP = `${DIR}/index.db.tmp-live`;
+		const files: Files = new Map([
+			[BAK, new Uint8Array([1]).buffer],
+			[TMP, new Uint8Array([2]).buffer],
+		]);
+		const adapter = makeAdapter(files) as ReturnType<typeof makeAdapter> & {
+			stat: (p: string) => Promise<{ mtime: number }>;
+		};
+		adapter.stat = async () => ({ mtime: Date.now() });
+		// 잠시 뒤 옛 인스턴스가 교체를 마친다
+		setTimeout(() => {
+			files.set(DB, files.get(TMP)!);
+			files.delete(TMP);
+		}, 5);
+
+		const db = await loadOrCreateDb(makePlugin(adapter));
+
+		expect(loaded(db)).toBeDefined();
+		expect([...loaded(db)!]).toEqual([2]);
+		// 저장 중이던 .tmp를 지우지 않았고(지웠으면 그 저장이 실패한다) .bak도 그대로
+		expect(bytesAt(files, DB)).toEqual([2]);
+		expect(bytesAt(files, BAK)).toEqual([1]);
+	});
+
+	it("방금 만든 .tmp가 끝내 index.db가 되지 않으면(저장이 죽음) .bak로 복구한다", async () => {
+		const TMP = `${DIR}/index.db.tmp-dead`;
+		const files: Files = new Map([
+			[BAK, new Uint8Array([1]).buffer],
+			[TMP, new Uint8Array([2]).buffer],
+		]);
+		const adapter = makeAdapter(files) as ReturnType<typeof makeAdapter> & {
+			stat: (p: string) => Promise<{ mtime: number }>;
+		};
+		adapter.stat = async () => ({ mtime: Date.now() });
+
+		const db = await loadOrCreateDb(makePlugin(adapter));
+
+		expect([...loaded(db)!]).toEqual([1]);
+		expect(bytesAt(files, DB)).toEqual([1]);
+	});
+
+	it("앞선 저장이 끝난 뒤에 읽는다 — 저장 중에 시작한 불러오기는 새로 저장된 색인을 연다", async () => {
+		const files: Files = new Map([[DB, new Uint8Array([1]).buffer]]);
+		const adapter = makeAdapter(files);
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const write = adapter.writeBinary;
+		adapter.writeBinary = async (p: string, data: ArrayBuffer) => {
+			await gate;
+			await write(p, data);
+		};
+		const plugin = makePlugin(adapter);
+		const saving = saveDb(plugin, fakeDb(7));
+		let done = false;
+		const loading = loadOrCreateDb(plugin).then((db) => {
+			done = true;
+			return db;
+		});
+		await new Promise((r) => setTimeout(r, 20));
+		expect(done).toBe(false);
+		release();
+		await saving;
+		expect([...loaded(await loading)!]).toEqual([7]);
+	});
+
+	it("색인이 정말 없으면(처음) 빈 색인으로 시작한다", async () => {
+		const files: Files = new Map();
+		const db = await loadOrCreateDb(makePlugin(makeAdapter(files)));
+		expect(loaded(db)).toBeUndefined();
 	});
 });
 
