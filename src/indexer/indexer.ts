@@ -23,6 +23,12 @@ import { chunkBody } from "./chunker";
 import { tokenize } from "../morpheme";
 import { toIndexLexicons } from "./note-keys";
 import { deleteNoteRows } from "./note-rows";
+import {
+	collectOldChunks,
+	copyChunkData,
+	deleteChunksById,
+	takeOldChunk,
+} from "./chunk-reuse";
 
 /**
  * 토큰화/색인 알고리즘 버전 — heading 포함(0.2.0) + NFC 정규화(0.3.0) = 2.
@@ -61,6 +67,8 @@ export interface IndexResult {
 	unchanged: number;
 	/** 이번에 삽입된 청크 수. */
 	chunks: number;
+	/** 그중 글이 그대로라 옛 청크의 형태소 토큰·임베딩을 물려받은 수(분석·API 비용 0). */
+	reusedChunks: number;
 	timings: IndexTimings;
 }
 
@@ -137,6 +145,16 @@ export async function runIndex(
 	const insertNote = db.prepare(
 		"INSERT INTO notes(path, mtime, size, category_id, weight, indexed_at) VALUES (?, ?, ?, ?, ?, ?)",
 	);
+	// 고친 노트는 행을 지우지 않고 제자리에서 바꾼다 — FK ON 세션에서 notes 행을 지우면
+	// 물려줄 옛 청크까지 CASCADE로 사라진다.
+	const updateNote = db.prepare(
+		"UPDATE notes SET mtime = ?, size = ?, category_id = ?, weight = ?, indexed_at = ? WHERE path = ?",
+	);
+	const delNoteLexiconKeys = db.prepare(
+		"DELETE FROM note_lexicon_keys WHERE note_path = ?",
+	);
+	const delNoteTags = db.prepare("DELETE FROM note_tags WHERE note_path = ?");
+	const updatedSet = new Set(updatedPaths);
 	const insertChunk = db.prepare(
 		"INSERT INTO chunks(note_path, ord, heading, text) VALUES (?, ?, ?, ?)",
 	);
@@ -173,23 +191,43 @@ export async function runIndex(
 				"DELETE FROM chunk_terms; DELETE FROM embeddings; DELETE FROM chunks; DELETE FROM note_lexicon_keys; DELETE FROM note_tags; DELETE FROM notes;",
 			);
 		} else {
-			deleteNoteRows(db, [...removedPaths, ...updatedPaths]);
+			// 고친 노트의 옛 청크는 아래에서 새 청크에 토큰·임베딩을 물려준 뒤 지운다.
+			deleteNoteRows(db, removedPaths);
 		}
 
 		let totalChunks = 0;
+		let reusedChunks = 0;
 		for (let i = 0; i < toIndex.length; i++) {
 			const rec = toIndex[i];
 			const file = app.vault.getAbstractFileByPath(rec.path);
-			if (!(file instanceof TFile)) continue;
+			const isUpdate = updatedSet.has(rec.path);
+			if (!(file instanceof TFile)) {
+				if (isUpdate) deleteNoteRows(db, [rec.path]);
+				continue;
+			}
 
-			insertNote.run([
-				rec.path,
-				rec.mtime,
-				rec.size,
-				rec.groupId,
-				rec.weight,
-				now,
-			]);
+			const old = isUpdate ? collectOldChunks(db, rec.path) : null;
+			if (old) {
+				updateNote.run([
+					rec.mtime,
+					rec.size,
+					rec.groupId,
+					rec.weight,
+					now,
+					rec.path,
+				]);
+				delNoteLexiconKeys.run([rec.path]);
+				delNoteTags.run([rec.path]);
+			} else {
+				insertNote.run([
+					rec.path,
+					rec.mtime,
+					rec.size,
+					rec.groupId,
+					rec.weight,
+					now,
+				]);
+			}
 
 			let t = performance.now();
 			const parsed = await parseFile(app, file, indexLexicons);
@@ -219,6 +257,16 @@ export async function runIndex(
 				const chunkId = Number(idRow.values[0][0]);
 				timings.insertChunkMs += performance.now() - t;
 
+				// 글이 그대로인 청크 — 옛 청크의 토큰·임베딩을 옮겨 온다(분석·API 비용 0).
+				const oldId = old
+					? takeOldChunk(old.byKey, chunk.heading, chunkText)
+					: null;
+				if (oldId !== null && copyChunkData(db, oldId, chunkId)) {
+					reusedChunks++;
+					totalChunks++;
+					continue;
+				}
+
 				t = performance.now();
 				// heading도 검색 대상에 포함 — 주제어가 제목에만 있는 노트 누락 방지.
 				const terms = await tokenize(
@@ -244,6 +292,7 @@ export async function runIndex(
 
 				totalChunks++;
 			}
+			if (old) deleteChunksById(db, old.ids);
 
 			done++;
 			options.onProgress?.(done, total);
@@ -325,6 +374,7 @@ export async function runIndex(
 			removed: removedPaths.length,
 			unchanged: unchangedRecs.length,
 			chunks: totalChunks,
+			reusedChunks,
 			timings,
 		};
 	} catch (e) {
@@ -332,6 +382,9 @@ export async function runIndex(
 		throw e;
 	} finally {
 		insertNote.free();
+		updateNote.free();
+		delNoteLexiconKeys.free();
+		delNoteTags.free();
 		insertChunk.free();
 		insertTerm.free();
 		insertNoteLexiconKey.free();

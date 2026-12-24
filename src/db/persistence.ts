@@ -99,7 +99,7 @@ export async function loadOrCreateDb(
 				}
 			}
 			new Notice(
-				"A4P Sermon Desk: 인덱스 DB가 손상되어 새로 만들었습니다. 명령 팔레트에서 'Reindex all notes'를 실행하세요.",
+				"A4P Sermon Desk: 색인 파일이 손상되어 새로 만들었습니다. 설정 → A4P Sermon Desk → 기본 탭의 [색인 업데이트]를 눌러 주세요.",
 			);
 		}
 	}

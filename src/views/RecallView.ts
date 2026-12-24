@@ -897,7 +897,7 @@ export class RecallView extends ItemView {
 		if (chunkCount === 0) {
 			this.clearList();
 			this.setStatus(
-				"아직 인덱싱된 노트가 없습니다. 'Reindex all notes' 명령을 먼저 실행해주세요.",
+				"아직 색인된 노트가 없습니다 — 설정 → A4P Sermon Desk → 기본 탭에서 검색할 폴더를 넣고 [색인 업데이트]를 눌러 주세요.",
 			);
 			return;
 		}

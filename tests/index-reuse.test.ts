@@ -1,0 +1,200 @@
+// 고친 노트 다시 색인 — 글이 그대로인 청크는 형태소 토큰·임베딩을 물려받는다.
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.mock("obsidian", () => {
+	class TFile {
+		path = "";
+		extension = "md";
+		stat = { mtime: 0, size: 0 };
+	}
+	return { App: class {}, TFile, getAllTags: () => [] };
+});
+
+const tok = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock("../src/morpheme", () => ({
+	tokenize: async (text: string) => {
+		tok.calls.push(text);
+		return text.split(/\s+/).filter(Boolean);
+	},
+}));
+
+import { TFile, type App } from "obsidian";
+import { runIndex } from "../src/indexer/indexer";
+import { DEFAULT_SETTINGS, normalizeSettings } from "../src/settings";
+import { upsertEmbedding, getMissingChunks } from "../src/db/embeddings";
+import { EMBEDDING_MODEL } from "../src/embedder/openai";
+import { makeMiniDb, type MiniDb } from "./helpers/mini-db";
+
+const settings = normalizeSettings({
+	...DEFAULT_SETTINGS,
+	folders: [{ path: "s/", weight: 5, groupId: "internal" as const }],
+	profiles: [],
+	excludedFolders: [],
+});
+
+/** 볼트 대역 — 경로 → 글. write가 mtime·size를 바꾼다. */
+function fakeVault() {
+	const files = new Map<string, { file: TFile; content: string }>();
+	let clock = 1;
+	const app = {
+		vault: {
+			getMarkdownFiles: () => [...files.values()].map((f) => f.file),
+			getAbstractFileByPath: (p: string) => files.get(p)?.file ?? null,
+			cachedRead: async (f: TFile) => files.get(f.path)?.content ?? "",
+		},
+		metadataCache: { getFileCache: () => null },
+	} as unknown as App;
+	return {
+		app,
+		write(path: string, content: string) {
+			const prev = files.get(path);
+			const file = prev?.file ?? new TFile();
+			file.path = path;
+			file.stat = { mtime: ++clock, size: content.length } as TFile["stat"];
+			files.set(path, { file, content });
+		},
+		remove(path: string) {
+			files.delete(path);
+		},
+	};
+}
+
+function chunkRows(m: MiniDb, path: string) {
+	const r = m.db.exec(
+		"SELECT c.id, c.heading, c.text, (SELECT COUNT(*) FROM chunk_terms t WHERE t.chunk_id = c.id), (SELECT COUNT(*) FROM embeddings e WHERE e.chunk_id = c.id) FROM chunks c WHERE c.note_path = ? ORDER BY c.ord",
+		[path],
+	)[0];
+	return (r?.values ?? []).map((v) => ({
+		id: Number(v[0]),
+		heading: v[1] as string | null,
+		text: String(v[2]),
+		terms: Number(v[3]),
+		embedded: Number(v[4]) === 1,
+	}));
+}
+
+function embedAll(m: MiniDb) {
+	for (const c of getMissingChunks(m.db, EMBEDDING_MODEL)) {
+		upsertEmbedding(m.db, c.id, EMBEDDING_MODEL, new Float32Array([c.id, 1]));
+	}
+}
+
+const NOTE = "# 하나\n\n첫째 문단 글\n\n# 둘\n\n둘째 문단 글\n\n# 셋\n\n셋째 문단 글\n";
+
+beforeEach(() => {
+	tok.calls = [];
+});
+
+describe("runIndex — 고친 노트의 그대로인 청크 물려받기", () => {
+	it("한 문단만 고치면 그 청크만 다시 분석하고, 나머지는 토큰·임베딩을 그대로 옮긴다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		const first = await runIndex(v.app, m.db, settings);
+		expect(first.mode).toBe("full");
+		expect(first.reusedChunks).toBe(0);
+		embedAll(m);
+		const before = chunkRows(m, "s/a.md");
+		expect(before).toHaveLength(3);
+		const vecBefore = m.db.exec(
+			"SELECT vector FROM embeddings WHERE chunk_id = ?",
+			[before[0].id],
+		)[0].values[0][0];
+
+		tok.calls = [];
+		v.write("s/a.md", NOTE.replace("둘째 문단 글", "둘째 문단을 고쳐 쓴 글"));
+		const r = await runIndex(v.app, m.db, settings);
+		expect(r.mode).toBe("incremental");
+		expect(r.updated).toBe(1);
+		expect(r.chunks).toBe(3);
+		expect(r.reusedChunks).toBe(2);
+		// 분석기는 고친 청크 하나에만 돈다
+		expect(tok.calls).toEqual(["둘\n둘째 문단을 고쳐 쓴 글"]);
+
+		const after = chunkRows(m, "s/a.md");
+		expect(after.map((c) => c.text)).toEqual([
+			"첫째 문단 글",
+			"둘째 문단을 고쳐 쓴 글",
+			"셋째 문단 글",
+		]);
+		expect(after.map((c) => c.embedded)).toEqual([true, false, true]);
+		expect(after.map((c) => c.terms)).toEqual([
+			before[0].terms,
+			6,
+			before[2].terms,
+		]);
+		// 옛 청크는 남지 않는다
+		const oldIds = before.map((c) => c.id);
+		expect(after.some((c) => oldIds.includes(c.id))).toBe(false);
+		const total = (sql: string) => Number(m.db.exec(sql)[0].values[0][0]);
+		expect(total("SELECT COUNT(*) FROM chunks")).toBe(3);
+		expect(total("SELECT COUNT(*) FROM embeddings")).toBe(2);
+		expect(
+			total(
+				"SELECT COUNT(*) FROM chunk_terms WHERE chunk_id NOT IN (SELECT id FROM chunks)",
+			),
+		).toBe(0);
+		// 옮겨 온 임베딩은 글자 그대로 같다
+		const vecAfter = m.db.exec(
+			"SELECT vector FROM embeddings WHERE chunk_id = ?",
+			[after[0].id],
+		)[0].values[0][0];
+		expect(vecAfter).toEqual(vecBefore);
+		// 임베딩이 필요한 것은 고친 청크뿐
+		expect(getMissingChunks(m.db, EMBEDDING_MODEL).map((c) => c.id)).toEqual([
+			after[1].id,
+		]);
+		m.close();
+	});
+
+	it("같은 글이 두 번 나오면 하나씩만 물려준다 · 지운 문단의 청크는 사라진다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", "# 가\n\n같은 글\n\n# 가\n\n같은 글\n\n# 나\n\n다른 글\n");
+		await runIndex(v.app, m.db, settings);
+		embedAll(m);
+
+		tok.calls = [];
+		// 「나」를 지우고 같은 글을 세 번으로 — 둘은 물려받고 하나는 새로 분석
+		v.write(
+			"s/a.md",
+			"# 가\n\n같은 글\n\n# 가\n\n같은 글\n\n# 가\n\n같은 글\n",
+		);
+		const r = await runIndex(v.app, m.db, settings);
+		expect(r.reusedChunks).toBe(2);
+		expect(tok.calls).toHaveLength(1);
+		const after = chunkRows(m, "s/a.md");
+		expect(after.map((c) => c.embedded)).toEqual([true, true, false]);
+		expect(after.every((c) => c.terms > 0)).toBe(true);
+		m.close();
+	});
+
+	it("고치지 않은 노트·새 노트·지운 노트는 예전과 같다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.write("s/b.md", "# 비\n\n비 노트 글\n");
+		await runIndex(v.app, m.db, settings);
+		embedAll(m);
+		const aBefore = chunkRows(m, "s/a.md");
+
+		tok.calls = [];
+		v.remove("s/b.md");
+		v.write("s/c.md", "# 씨\n\n새 노트 글\n");
+		const r = await runIndex(v.app, m.db, settings);
+		expect(r).toMatchObject({
+			added: 1,
+			updated: 0,
+			removed: 1,
+			unchanged: 1,
+			reusedChunks: 0,
+		});
+		expect(chunkRows(m, "s/a.md")).toEqual(aBefore);
+		expect(chunkRows(m, "s/b.md")).toEqual([]);
+		expect(chunkRows(m, "s/c.md")).toHaveLength(1);
+		expect(
+			Number(m.db.exec("SELECT COUNT(*) FROM notes")[0].values[0][0]),
+		).toBe(2);
+		m.close();
+	});
+});

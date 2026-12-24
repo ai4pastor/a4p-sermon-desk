@@ -1090,7 +1090,7 @@ export default class WeightedRecallPlugin extends Plugin {
 					);
 				} else {
 					new Notice(
-						`A4P Sermon Desk: 재색인 완료 — 추가 ${result.added} · 변경 ${result.updated} · 삭제 ${result.removed} (스킵 ${result.unchanged}), 청크 ${result.chunks}개`,
+						`A4P Sermon Desk: 재색인 완료 — 추가 ${result.added} · 변경 ${result.updated} · 삭제 ${result.removed} (스킵 ${result.unchanged}), 청크 ${result.chunks}개${result.reusedChunks > 0 ? ` (글이 그대로인 ${result.reusedChunks}개는 다시 만들지 않음)` : ""}`,
 					);
 				}
 			} catch (e) {
