@@ -822,3 +822,29 @@ describe("salvageSettings — 알아볼 수 없는 data.json에서 살릴 수 �
 		).toBe(false);
 	});
 });
+
+describe("excludedNotes — 검색에서 뺀 노트(아주 긴 노트)", () => {
+	it("뺀 노트는 범위 폴더 안에 있어도 색인 대상이 아니다(폴더 지문은 그대로)", async () => {
+		const { normalizeSettings, DEFAULT_SETTINGS, isPathExcluded, scopeWeight10, foldersFingerprint } =
+			await import("../src/settings");
+		const base = normalizeSettings({
+			...DEFAULT_SETTINGS,
+			folders: [{ path: "ref/", weight: 5, groupId: "external" as const }],
+			profiles: [],
+			excludedFolders: [],
+		});
+		const s = normalizeSettings({ ...base, excludedNotes: ["ref/book.md", "ref/book.md", 3 as never] });
+		expect(s.excludedNotes).toEqual(["ref/book.md"]);
+		expect(isPathExcluded(s, "ref/book.md")).toBe(true);
+		expect(scopeWeight10(s, "ref/book.md")).toBe(0);
+		expect(isPathExcluded(s, "ref/book 2.md")).toBe(false);
+		expect(scopeWeight10(s, "ref/other.md")).toBeGreaterThan(0);
+		expect(foldersFingerprint(s)).toBe(foldersFingerprint(base));
+	});
+	it("값이 없던 설정(옛 판)은 빈 목록", async () => {
+		const { normalizeSettings, DEFAULT_SETTINGS } = await import("../src/settings");
+		const raw = { ...DEFAULT_SETTINGS } as Record<string, unknown>;
+		delete raw.excludedNotes;
+		expect(normalizeSettings(raw as never).excludedNotes).toEqual([]);
+	});
+});

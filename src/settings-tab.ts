@@ -89,6 +89,12 @@ const LARGE_SCOPE_NOTES = 20_000;
 const LARGE_INDEX_BYTES = 200 * 1048576;
 const COMPACT_MIN_FREE_BYTES = 10 * 1048576;
 const COMPACT_MIN_FREE_RATIO = 0.2;
+// 「아주 긴 노트」 — 문단이 이만큼 넘는 노트를 관리 탭에 보여 준다(책 한 권 분량). 아직 읽지 않은 파일은 크기로 가늠한다.
+const LONG_NOTE_CHUNKS = 100;
+const LONG_NOTE_LIST_MAX = 30;
+const LONG_NOTE_BYTES = 150_000;
+/** 파일 크기로 문단 수를 어림하는 값(실측: 949KB 책이 846문단 ≈ 문단당 1.1KB). */
+const LONG_NOTE_BYTES_PER_CHUNK = 1100;
 
 // 그룹 이름은 패널 결과 목록의 구역 이름(내 메모 · 외부 자료)과 같게 둔다.
 const GROUP_META: Record<GroupId, GroupMeta> = {
@@ -219,6 +225,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				break;
 			case "manage":
 				this.renderIndexAdmin(body);
+				this.renderLongNotes(body);
 				this.renderReset(body);
 				break;
 		}
@@ -1607,6 +1614,121 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				});
 				if (worthCompacting) btn.setCta();
 			});
+	}
+
+	/**
+	 * 📚 아주 긴 노트 — 책 한 권을 통째로 넣은 노트처럼 문단이 아주 많은 노트를 보여 주고, 골라서 검색에서 뺀다.
+	 * 이런 노트 하나가 색인 시간의 큰 몫을 차지한다(실측: 846문단짜리 책 한 권이 전체 문단의 7%).
+	 * 노트 파일은 건드리지 않는다 — 색인만 하지 않는다.
+	 */
+	private renderLongNotes(el: HTMLElement): void {
+		const plugin = this.plugin;
+		const db = plugin.db;
+		if (!db) return;
+		const s = plugin.settings;
+		const totalChunks = dbNum(db, "SELECT COUNT(*) FROM chunks");
+		const rows =
+			db.exec(
+				"SELECT note_path, COUNT(*) k FROM chunks GROUP BY note_path HAVING k >= ? ORDER BY k DESC LIMIT ?",
+				[LONG_NOTE_CHUNKS, LONG_NOTE_LIST_MAX],
+			)[0]?.values ?? [];
+		const indexed = new Set(
+			(db.exec("SELECT path FROM notes")[0]?.values ?? []).map((r) =>
+				String(r[0]),
+			),
+		);
+		// 아직 읽지 않은 큰 파일 — 색인에 들어가기 전에 뺄 수 있게 함께 보여 준다
+		const waiting = scanVault(this.app, s)
+			.filter((r) => !indexed.has(r.path) && r.size >= LONG_NOTE_BYTES)
+			.sort((a, b) => b.size - a.size)
+			.slice(0, LONG_NOTE_LIST_MAX);
+
+		this.heading(
+			el,
+			"📚 아주 긴 노트",
+			`책 한 권을 통째로 넣은 노트처럼 문단이 ${LONG_NOTE_CHUNKS}개가 넘는 노트입니다. 이런 노트는 색인에 오래 걸리고, 검색 결과에 같은 노트의 문단이 많이 올라옵니다. [검색에서 빼기]를 누르면 노트는 그대로 두고 검색에서만 뺍니다.`,
+		);
+		const nameOf = (path: string) =>
+			path.replace(/\.md$/, "").split("/").pop() ?? path;
+		const folderOf = (path: string) =>
+			path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "(볼트 맨 위)";
+		const open = (path: string) =>
+			void this.app.workspace.openLinkText(path, "", "tab");
+		const exclude = async (path: string, chunks: number | null) => {
+			const ok = await confirmModal(this.app, {
+				title: `‘${nameOf(path)}’를 검색에서 뺄까요?`,
+				body: `노트 파일은 그대로 있고, 검색·채팅·이어진 노트에서만 빠집니다.${
+					chunks
+						? ` 색인에서 문단 ${count(chunks)}개(임베딩 포함)를 지웁니다 — 나중에 [다시 넣기]를 누르면 다시 읽고 임베딩합니다(약 ${Math.max(1, Math.round(chunks * 0.1))}원).`
+						: ""
+				}`,
+				confirmText: "검색에서 빼기",
+			});
+			if (!ok) return;
+			if (await plugin.excludeNote(path)) {
+				new Notice(
+					`A4P Sermon Desk: ‘${nameOf(path)}’를 검색에서 뺐습니다(노트는 그대로입니다).`,
+				);
+			}
+			this.refreshAfterWork();
+		};
+
+		if (rows.length === 0 && waiting.length === 0 && s.excludedNotes.length === 0) {
+			el.createDiv({
+				cls: "setting-item-description",
+				text: `문단이 ${LONG_NOTE_CHUNKS}개가 넘는 노트가 없습니다.`,
+			});
+			return;
+		}
+		for (const r of rows) {
+			const path = String(r[0]);
+			const k = Number(r[1]);
+			const share =
+				totalChunks > 0 ? Math.round((k / totalChunks) * 1000) / 10 : 0;
+			new Setting(el)
+				.setName(nameOf(path))
+				.setDesc(
+					`${folderOf(path)} · 문단 ${count(k)}개(색인 전체의 ${share}%)`,
+				)
+				.addButton((b) => b.setButtonText("열기").onClick(() => open(path)))
+				.addButton((b) =>
+					b.setButtonText("검색에서 빼기").onClick(() => exclude(path, k)),
+				);
+		}
+		for (const rec of waiting) {
+			new Setting(el)
+				.setName(nameOf(rec.path))
+				.setDesc(
+					`${folderOf(rec.path)} · 아직 읽지 않음 · ${count(Math.round(rec.size / 1024))}KB — 색인하면 문단 약 ${count(Math.max(1, Math.round(rec.size / LONG_NOTE_BYTES_PER_CHUNK)))}개`,
+				)
+				.addButton((b) => b.setButtonText("열기").onClick(() => open(rec.path)))
+				.addButton((b) =>
+					b
+						.setButtonText("검색에서 빼기")
+						.onClick(() => exclude(rec.path, null)),
+				);
+		}
+		if (s.excludedNotes.length > 0) {
+			new Setting(el)
+				.setName("검색에서 뺀 노트")
+				.setDesc("[다시 넣기]를 누르면 다시 검색 대상이 됩니다.");
+			for (const path of [...s.excludedNotes]) {
+				new Setting(el)
+					.setName(nameOf(path))
+					.setDesc(`${folderOf(path)} · 검색에서 뺌`)
+					.addButton((b) => b.setButtonText("열기").onClick(() => open(path)))
+					.addButton((b) =>
+						b.setButtonText("다시 넣기").onClick(async () => {
+							await plugin.includeNote(path);
+							new Notice(
+								`A4P Sermon Desk: ‘${nameOf(path)}’를 다시 검색 대상에 넣었습니다 — 문단이 많으면 ‘기본’ 탭의 [색인 업데이트]를 눌러야 읽습니다.`,
+								8000,
+							);
+							this.display();
+						}),
+					);
+			}
+		}
 	}
 
 	private renderReset(el: HTMLElement): void {

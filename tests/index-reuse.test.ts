@@ -494,17 +494,17 @@ describe("runIndex — 태그만 바뀐 노트", () => {
 	it("본문과 태그 접두를 따로 분석한다 — 영어 본문에 한글 태그가 붙어도 본문은 본문대로", async () => {
 		const m = await makeMiniDb();
 		const v = fakeVault();
-		v.write("s/book.md", "# Chapter One\n\nThe thought of Thomas Aquinas\n");
-		v.setTags("s/book.md", ["#토마스아퀴나스"]);
+		v.write("s/book.md", "# Chapter One\n\nAn English paragraph about grace\n");
+		v.setTags("s/book.md", ["#은혜론"]);
 		tok.calls = [];
 		await runIndex(v.app, m.db, settings);
 		expect(tok.calls).toEqual([
-			"Chapter One\nThe thought of Thomas Aquinas",
-			"[태그: 토마스아퀴나스]",
+			"Chapter One\nAn English paragraph about grace",
+			"[태그: 은혜론]",
 		]);
 		// 저장되는 글(임베딩 입력)은 예전과 같다 — 접두가 붙은 그대로
 		expect(chunkRows(m, "s/book.md")[0].text).toBe(
-			"[태그: 토마스아퀴나스] The thought of Thomas Aquinas",
+			"[태그: 은혜론] An English paragraph about grace",
 		);
 		m.close();
 	});

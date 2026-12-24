@@ -113,6 +113,11 @@ export interface WeightedRecallSettings {
 	/** 현재 사용 중인 프로파일 id. normalizeSettings가 유효성을 보장. */
 	activeProfileId: string;
 	excludedFolders: string[];
+	/**
+	 * 검색에서 뺀 노트(경로) — 책 한 권처럼 아주 긴 노트를 골라 뺀다(설정 › 관리 › 아주 긴 노트).
+	 * 노트 파일은 그대로 두고 색인만 하지 않는다. 폴더 지문에는 넣지 않는다(빼고 넣는 일이 「폴더 설정 변경」으로 보이지 않게).
+	 */
+	excludedNotes: string[];
 	openaiApiKey: string;
 	searchMode: SearchMode;
 	/** 링크만 넣을지, 매칭 문단을 콜아웃으로 넣을지. Option(Alt)으로 1회 반전. */
@@ -203,6 +208,7 @@ export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	profiles: [],
 	activeProfileId: "",
 	excludedFolders: [".trash/"],
+	excludedNotes: [],
 	openaiApiKey: "",
 	searchMode: "semantic",
 	insertMode: "link",
@@ -371,6 +377,7 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 		excludedFolders: Array.isArray(d.excludedFolders)
 			? filterStrings(d.excludedFolders)
 			: [...DEFAULT_SETTINGS.excludedFolders],
+		excludedNotes: [],
 		openaiApiKey: typeof d.openaiApiKey === "string" ? d.openaiApiKey : "",
 		searchMode: d.searchMode === "tag" ? "tag" : "semantic",
 		insertMode: "link",
@@ -422,6 +429,7 @@ export function migrateLegacySettings(
 		excludedFolders: Array.isArray(d.excludedFolders)
 			? filterStrings(d.excludedFolders)
 			: [...DEFAULT_SETTINGS.excludedFolders],
+		excludedNotes: [],
 		openaiApiKey: typeof d.openaiApiKey === "string" ? d.openaiApiKey : "",
 		searchMode: "semantic",
 		insertMode: "link",
@@ -570,6 +578,9 @@ export function normalizeSettings(
 		profiles,
 		activeProfileId,
 		excludedFolders: filterStrings(settings.excludedFolders),
+		excludedNotes: Array.isArray(settings.excludedNotes)
+			? Array.from(new Set(filterStrings(settings.excludedNotes)))
+			: [],
 		openaiApiKey:
 			typeof settings.openaiApiKey === "string"
 				? settings.openaiApiKey
@@ -635,7 +646,10 @@ export function isPathExcluded(
 	settings: WeightedRecallSettings,
 	path: string,
 ): boolean {
-	return settings.excludedFolders.some((excl) => isUnderFolder(path, excl));
+	return (
+		settings.excludedFolders.some((excl) => isUnderFolder(path, excl)) ||
+		settings.excludedNotes.includes(path)
+	);
 }
 
 /** path가 속한 폴더 중 가장 긴(가장 구체적인) 폴더를 반환. */

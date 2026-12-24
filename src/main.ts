@@ -867,7 +867,68 @@ export default class WeightedRecallPlugin extends Plugin {
 
 	// ── 볼트 삭제·이름 변경 실시간 반영 ──────────────────────────────
 
+	// ── 검색에서 뺀 노트(아주 긴 노트) ───────────────────────────────
+
+	/**
+	 * 노트 하나를 검색에서 뺀다 — 노트 파일은 그대로 두고 색인 행만 지운다(설정 › 관리 › 아주 긴 노트).
+	 * @returns 다른 작업이 도는 중이라 하지 못했으면 false.
+	 */
+	async excludeNote(path: string): Promise<boolean> {
+		const ran = await this.withBusy(async () => {
+			const db = await this.whenDbReady();
+			if (db && deleteNoteRows(db, [path]) > 0) {
+				resetBm25Cache();
+				resetVectorCache();
+				this.markDbDirty();
+				this.scheduleSave();
+			}
+		});
+		if (!ran) return false;
+		if (!this.settings.excludedNotes.includes(path)) {
+			this.settings.excludedNotes.push(path);
+			await this.saveSettings();
+		}
+		this.rerunRecallViewsSearch();
+		return true;
+	}
+
+	/** 뺐던 노트를 다시 검색 대상으로 — 색인은 자동 반영(양이 많으면 [색인 업데이트])이 다시 만든다. */
+	async includeNote(path: string): Promise<void> {
+		this.settings.excludedNotes = this.settings.excludedNotes.filter(
+			(p) => p !== path,
+		);
+		await this.saveSettings();
+		this.kickAutoIndex();
+	}
+
+	/** 뺀 노트의 이름·위치가 바뀌거나 지워지면 목록도 따라간다(폴더째 옮긴 경우 포함). */
+	private followExcludedNotes(
+		oldPath: string,
+		newPath: string | null,
+		isFolder: boolean,
+	): void {
+		const list = this.settings.excludedNotes;
+		if (list.length === 0) return;
+		const prefix = oldPath.endsWith("/") ? oldPath : `${oldPath}/`;
+		let changed = false;
+		const next: string[] = [];
+		for (const p of list) {
+			const hit = isFolder ? p.startsWith(prefix) : p === oldPath;
+			if (!hit) {
+				next.push(p);
+				continue;
+			}
+			changed = true;
+			if (newPath === null) continue;
+			next.push(isFolder ? `${newPath}/${p.slice(prefix.length)}` : newPath);
+		}
+		if (!changed) return;
+		this.settings.excludedNotes = next;
+		void this.saveSettings();
+	}
+
 	private onVaultDelete(file: TAbstractFile): void {
+		this.followExcludedNotes(file.path, null, file instanceof TFolder);
 		if (file instanceof TFolder) {
 			this.queueVaultOp({ kind: "delete", path: file.path, isFolder: true });
 		} else if (file instanceof TFile && file.extension === "md") {
@@ -876,6 +937,7 @@ export default class WeightedRecallPlugin extends Plugin {
 	}
 
 	private onVaultRename(file: TAbstractFile, oldPath: string): void {
+		this.followExcludedNotes(oldPath, file.path, file instanceof TFolder);
 		if (file instanceof TFolder) {
 			this.queueVaultOp({
 				kind: "rename",
