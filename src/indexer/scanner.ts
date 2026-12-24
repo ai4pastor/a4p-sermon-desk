@@ -66,6 +66,24 @@ export function countUnindexed(db: Database, scopePaths: string[]): number {
 }
 
 /**
+ * 색인된 뒤에 내용이 바뀐 노트 수(수정 시각이나 크기가 색인 때와 다름) — 상태 카드 안내용.
+ * 아직 색인되지 않은 노트는 세지 않는다(countUnindexed가 센다).
+ */
+export function countChanged(db: Database, records: NoteRecord[]): number {
+	const rows = db.exec("SELECT path, mtime, size FROM notes");
+	const indexed = new Map<string, string>();
+	for (const r of rows[0]?.values ?? []) {
+		indexed.set(String(r[0]), `${Number(r[1])}:${Number(r[2])}`);
+	}
+	let n = 0;
+	for (const rec of records) {
+		const prev = indexed.get(rec.path);
+		if (prev !== undefined && prev !== `${rec.mtime}:${rec.size}`) n++;
+	}
+	return n;
+}
+
+/**
  * 경량 재적용 — 전체 재색인 없이 기존 notes의 그룹/가중치만 갱신한다.
  * 텍스트·청크·임베딩은 건드리지 않는다(비파괴). 미매칭/0점 폴더는 weight 0으로
  * 밀어내며(검색에서 사실상 제외), 행 삭제는 재색인(변경분·전체)과 볼트

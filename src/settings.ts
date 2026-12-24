@@ -129,6 +129,11 @@ export interface WeightedRecallSettings {
 	chatTopK: number;
 	/** true면 편집·선택 시 실시간 자동 검색. false(기본)면 우클릭 메뉴 등 수동 트리거만. */
 	autoSearch: boolean;
+	/**
+	 * true(기본)면 노트를 새로 쓰거나 고친 뒤 잠시 조용해지면 바뀐 노트만 알아서 다시 색인한다
+	 * (고친 문단만 다시 읽고, API 키가 있으면 그 문단만 임베딩). false면 [색인 업데이트] 버튼만.
+	 */
+	autoIndex: boolean;
 	/** 🔬 분석 — 결과 카드에 점수 구성(어휘·의미·가중치)과 "왜 이 결과?" 근거 표시. */
 	showAnalysis: boolean;
 	/** 키워드 — 결과 카드의 미리보기·펼친 본문에 검색어와 일치한 단어를 형광으로 표시. 기본 꺼짐(읽기 우선). */
@@ -207,6 +212,7 @@ export const DEFAULT_SETTINGS: WeightedRecallSettings = {
 	chatModel: DEFAULT_CHAT_MODEL,
 	chatTopK: DEFAULT_CHAT_TOP_K,
 	autoSearch: false,
+	autoIndex: true,
 	showAnalysis: false,
 	showKeywordMarks: false,
 	resultCount: DEFAULT_RESULT_COUNT,
@@ -374,6 +380,7 @@ export function migrateToFlat(data: unknown): WeightedRecallSettings | null {
 		chatModel: normalizeChatModel(d.chatModel),
 		chatTopK: clampChatTopK(d.chatTopK),
 		autoSearch: d.autoSearch === true,
+		autoIndex: true,
 		showAnalysis: false,
 		showKeywordMarks: false,
 		resultCount: DEFAULT_RESULT_COUNT,
@@ -424,6 +431,7 @@ export function migrateLegacySettings(
 		chatModel: DEFAULT_CHAT_MODEL,
 		chatTopK: DEFAULT_CHAT_TOP_K,
 		autoSearch: false,
+		autoIndex: true,
 		showAnalysis: false,
 		showKeywordMarks: false,
 		resultCount: DEFAULT_RESULT_COUNT,
@@ -580,6 +588,7 @@ export function normalizeSettings(
 		chatModel: normalizeChatModel(settings.chatModel),
 		chatTopK: clampChatTopK(settings.chatTopK),
 		autoSearch: settings.autoSearch === true,
+		autoIndex: settings.autoIndex !== false,
 		showAnalysis: settings.showAnalysis === true,
 		showKeywordMarks: settings.showKeywordMarks === true,
 		resultCount: normalizeResultCount(settings.resultCount),
@@ -594,6 +603,28 @@ export function normalizeSettings(
 }
 
 /** 폴더 경계를 존중하는 prefix 매칭 — "Ser"이 "Sermons2/…"에 오매칭되지 않게. */
+/**
+ * 알아볼 수 없는 모양의 설정(동기화 충돌·손으로 고친 data.json — folders나 excludedFolders가 배열이 아님)에서
+ * 살릴 수 있는 값을 살린다: API 키·주제어 목록(돈 들여 만든 동의어)·테마·그 밖의 값은 그대로 두고,
+ * 깨진 칸만 기본값으로 채운 뒤 정규화한다. 객체가 아니면 null(살릴 것이 없다).
+ */
+export function salvageSettings(data: unknown): WeightedRecallSettings | null {
+	if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+	const d = data as Record<string, unknown>;
+	const merged = Object.assign(
+		{},
+		JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as WeightedRecallSettings,
+		d,
+		{
+			folders: Array.isArray(d.folders) ? d.folders : [],
+			excludedFolders: Array.isArray(d.excludedFolders)
+				? d.excludedFolders
+				: [...DEFAULT_SETTINGS.excludedFolders],
+		},
+	) as WeightedRecallSettings;
+	return normalizeSettings(merged);
+}
+
 export function isUnderFolder(path: string, folder: string): boolean {
 	if (folder.length === 0) return false;
 	const prefix = folder.endsWith("/") ? folder : `${folder}/`;

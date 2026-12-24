@@ -198,3 +198,95 @@ describe("runIndex — 고친 노트의 그대로인 청크 물려받기", () =>
 		m.close();
 	});
 });
+
+describe("runIndex — 조용한 자동 반영(quietMax)", () => {
+	const count = (m: MiniDb, sql: string) =>
+		Number(m.db.exec(sql)[0].values[0][0]);
+
+	it("색인이 아직 없으면(전체를 만들어야 함) 아무것도 하지 않는다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		const r = await runIndex(v.app, m.db, settings, { quietMax: 30 });
+		expect(r.skipped).toBe("full");
+		expect(r.changedDb).toBe(false);
+		expect(count(m, "SELECT COUNT(*) FROM notes")).toBe(0);
+		m.close();
+	});
+
+	it("바뀐 노트가 없으면 손대지 않고, 있으면 그 노트만 반영한다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.write("s/b.md", "# 비\n\n비 노트 글\n");
+		const first = await runIndex(v.app, m.db, settings);
+		expect(first.changedDb).toBe(true);
+
+		tok.calls = [];
+		const none = await runIndex(v.app, m.db, settings, { quietMax: 30 });
+		expect(none.skipped).toBeUndefined();
+		expect(none).toMatchObject({ added: 0, updated: 0, removed: 0, unchanged: 2 });
+		expect(none.changedDb).toBe(false);
+		// 버튼으로 눌러도 바뀐 것이 없으면 저장할 것이 없다
+		expect((await runIndex(v.app, m.db, settings)).changedDb).toBe(false);
+
+		v.write("s/b.md", "# 비\n\n비 노트를 고친 글\n");
+		v.write("s/c.md", "# 씨\n\n새 노트 글\n");
+		const r = await runIndex(v.app, m.db, settings, { quietMax: 30 });
+		expect(r.skipped).toBeUndefined();
+		expect(r).toMatchObject({ added: 1, updated: 1, removed: 0, changedDb: true });
+		expect(tok.calls).toHaveLength(2);
+		expect(count(m, "SELECT COUNT(*) FROM notes")).toBe(3);
+		m.close();
+	});
+
+	it("바뀐 노트가 상한보다 많으면 물러난다 — 색인은 그대로", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		await runIndex(v.app, m.db, settings);
+		for (let i = 0; i < 3; i++) v.write(`s/n${i}.md`, `# 새\n\n새 글 ${i}\n`);
+		tok.calls = [];
+		const r = await runIndex(v.app, m.db, settings, { quietMax: 2 });
+		expect(r.skipped).toBe("many");
+		expect(tok.calls).toHaveLength(0);
+		expect(count(m, "SELECT COUNT(*) FROM notes")).toBe(1);
+		m.close();
+	});
+
+	it("폴더 설정이 바뀌어 있으면 물러난다(범위가 바뀌는 일은 버튼으로)", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.write("t/x.md", "# 티\n\n다른 폴더 글\n");
+		await runIndex(v.app, m.db, settings);
+		const wider = normalizeSettings({
+			...settings,
+			folders: [
+				...settings.folders,
+				{ path: "t/", weight: 5, groupId: "internal" as const },
+			],
+			profiles: [],
+		});
+		const r = await runIndex(v.app, m.db, wider, { quietMax: 30 });
+		expect(r.skipped).toBe("folders");
+		expect(count(m, "SELECT COUNT(*) FROM notes")).toBe(1);
+		m.close();
+	});
+});
+
+describe("countChanged — 색인한 뒤 고친 노트 수", () => {
+	it("수정 시각이나 크기가 달라진 노트만 센다(새 노트는 세지 않는다)", async () => {
+		const { countChanged, scanVault } = await import("../src/indexer/scanner");
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.write("s/b.md", "# 비\n\n비 노트 글\n");
+		await runIndex(v.app, m.db, settings);
+		expect(countChanged(m.db, scanVault(v.app, settings))).toBe(0);
+		v.write("s/b.md", "# 비\n\n고친 글\n");
+		v.write("s/c.md", "# 씨\n\n새 글\n");
+		expect(countChanged(m.db, scanVault(v.app, settings))).toBe(1);
+		m.close();
+	});
+});

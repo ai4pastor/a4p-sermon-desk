@@ -36,6 +36,9 @@ import {
  */
 export const INDEX_ALGO_VERSION = 2;
 
+/** 한 번에 자동 반영할 노트 수 — 넘으면(동기화로 수백 개가 한꺼번에 바뀐 경우 등) [색인 업데이트]를 기다린다. */
+export const AUTO_INDEX_MAX_NOTES = 30;
+
 export interface SlowChunkInfo {
 	path: string;
 	heading: string | null;
@@ -69,6 +72,14 @@ export interface IndexResult {
 	chunks: number;
 	/** 그중 글이 그대로라 옛 청크의 형태소 토큰·임베딩을 물려받은 수(분석·API 비용 0). */
 	reusedChunks: number;
+	/** 색인 DB에 실제로 바뀐 것이 있는지 — false면 호출자가 큰 index.db를 다시 쓰지 않아도 된다. */
+	changedDb: boolean;
+	/**
+	 * 자동 반영(quietMax)이 하지 않고 물러난 까닭 — 색인은 건드리지 않았다.
+	 * full = 전체를 다시 만들어야 함 · folders = 폴더 설정이 바뀜 · lexicon = 주제어 목록이 바뀜 ·
+	 * many = 바뀐 노트가 너무 많음.
+	 */
+	skipped?: "full" | "folders" | "lexicon" | "many";
 	timings: IndexTimings;
 }
 
@@ -80,6 +91,45 @@ export interface IndexOptions {
 	protectedFp?: string;
 	/** 현재 보호 단어 목록 — 지문과 함께 기록해 두면 나중에 뺀 단어를 알아낼 수 있다. */
 	protectedTerms?: readonly string[];
+	/**
+	 * 자동 반영용 — 새로 쓰거나 고친 노트(와 사라진 노트)가 이 수 이하일 때만 조용히 반영한다.
+	 * 전체를 다시 만들어야 하거나 폴더 설정·주제어 목록이 바뀌었거나 바뀐 노트가 이보다 많으면
+	 * 아무것도 하지 않고 skipped로 알린다(오래 걸리거나 범위가 바뀌는 일은 쓰는 사람이
+	 * [색인 업데이트]를 눌렀을 때만). 바뀐 노트가 없으면 색인에 손대지 않고 돌아온다.
+	 */
+	quietMax?: number;
+}
+
+/** 바뀐 것이 없는 결과(자동 반영이 물러날 때) — timings는 비어 있다. */
+function skippedResult(
+	skipped: NonNullable<IndexResult["skipped"]>,
+	unchanged: number,
+): IndexResult {
+	return {
+		mode: "incremental",
+		added: 0,
+		updated: 0,
+		removed: 0,
+		unchanged,
+		chunks: 0,
+		reusedChunks: 0,
+		changedDb: false,
+		skipped,
+		timings: {
+			parseMs: 0,
+			chunkMs: 0,
+			morphemeMs: 0,
+			insertChunkMs: 0,
+			insertTermMs: 0,
+			yieldMs: 0,
+			totalTerms: 0,
+			morphemeMin: 0,
+			morphemeMax: 0,
+			morphemeP50: 0,
+			morphemeP95: 0,
+			slowestChunks: [],
+		},
+	};
 }
 
 export async function runIndex(
@@ -101,6 +151,12 @@ export async function runIndex(
 		getMeta(db, ALGO_VERSION_KEY) !== String(INDEX_ALGO_VERSION);
 	const lexiconChanged =
 		!full && getMeta(db, DOCTRINE_FP_KEY) !== lexiconFp;
+	const foldersChanged =
+		getMeta(db, FOLDERS_FP_KEY) !== foldersFingerprint(settings);
+	const quiet = options.quietMax !== undefined;
+	if (quiet && full) return skippedResult("full", 0);
+	if (quiet && foldersChanged) return skippedResult("folders", 0);
+	if (quiet && lexiconChanged) return skippedResult("lexicon", 0);
 
 	// 기존 색인과 diff — 신규/변경만 다시 읽고, 사라진 노트는 정리한다.
 	// rename은 구경로 removed + 신경로 added로, 폴더 스코프 변경은 scan 결과
@@ -136,6 +192,17 @@ export async function runIndex(
 			}
 		}
 		removedPaths = [...existing.keys()].filter((p) => !seen.has(p));
+	}
+	if (quiet) {
+		const max = options.quietMax ?? 0;
+		if (toIndex.length > max || removedPaths.length > max) {
+			return skippedResult("many", unchangedRecs.length);
+		}
+		if (toIndex.length === 0 && removedPaths.length === 0) {
+			const none = skippedResult("many", unchangedRecs.length);
+			delete none.skipped;
+			return none;
+		}
 	}
 	const total =
 		toIndex.length + (lexiconChanged ? unchangedRecs.length : 0);
@@ -375,6 +442,12 @@ export async function runIndex(
 			unchanged: unchangedRecs.length,
 			chunks: totalChunks,
 			reusedChunks,
+			changedDb:
+				full ||
+				lexiconChanged ||
+				foldersChanged ||
+				toIndex.length > 0 ||
+				removedPaths.length > 0,
 			timings,
 		};
 	} catch (e) {

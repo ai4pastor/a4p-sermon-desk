@@ -75,6 +75,17 @@ export function getMissingChunks(
 	return out;
 }
 
+/** 아직 임베딩되지 않은 청크 수 — 글을 읽지 않고 개수만(자동 반영이 양을 가늠할 때). */
+export function countMissingChunks(db: Database, model: string): number {
+	const row = db.exec(
+		`SELECT COUNT(*) FROM chunks c
+		 LEFT JOIN embeddings e ON e.chunk_id = c.id AND e.model = ?
+		 WHERE e.chunk_id IS NULL AND length(trim(c.text)) > 0`,
+		[model],
+	)[0];
+	return Number(row?.values[0]?.[0] ?? 0);
+}
+
 /** 키 임베딩 범위(key_embeddings.scope) — 볼트 태그는 "tag", 렉시콘은 "lex:<id>". */
 export const TAG_SCOPE = "tag";
 export function lexScope(lexiconId: string): string {

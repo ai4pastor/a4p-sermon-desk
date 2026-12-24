@@ -64,8 +64,11 @@ import {
 	PROTECTED_FP_KEY,
 } from "./db/meta";
 import { isCompactAvailable } from "./db/compact";
-import { countUnindexed, scanVault } from "./indexer/scanner";
-import { readRetokenizeProgress } from "./indexer/indexer";
+import { countChanged, countUnindexed, scanVault } from "./indexer/scanner";
+import {
+	AUTO_INDEX_MAX_NOTES,
+	readRetokenizeProgress,
+} from "./indexer/indexer";
 import type { Database } from "sql.js";
 import {
 	deriveProtectedTerms,
@@ -151,6 +154,14 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 	/** 열려 있으면 다시 그린다 — 지연 로드가 끝났을 때 '불러오는 중' 안내를 걷어낸다. */
 	refreshIfShown(): void {
 		if (this.shown) this.display();
+	}
+
+	/**
+	 * 오래 걸리는 작업(색인·임베딩·압축)이 끝난 뒤 다시 그리기 — 그 사이 설정 창을 닫았으면 그리지 않는다.
+	 * (닫힌 탭에 display()를 부르면 '열림'으로 표시돼, 보이지 않는 화면을 계속 다시 그리게 된다.)
+	 */
+	private refreshAfterWork(): void {
+		this.refreshIfShown();
 	}
 
 	display(): void {
@@ -251,10 +262,13 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			return;
 		}
 
-		const scopePaths = scanVault(this.app, s).map((r) => r.path);
+		const scope = scanVault(this.app, s);
+		const scopePaths = scope.map((r) => r.path);
 		const notes = dbNum(db, "SELECT COUNT(*) FROM notes");
 		// 범위에 있지만 색인에 없는 노트 — 새로 쓴 노트, 다시 살린 폴더, 새로 넣은 폴더
 		const missing = countUnindexed(db, scopePaths);
+		// 색인한 뒤에 고친 노트 — 버튼을 누르거나 자동 반영이 돌기 전까지는 옛 글로 검색된다
+		const changed = countChanged(db, scope);
 		const foldersChanged =
 			getMeta(db, FOLDERS_FP_KEY) !== foldersFingerprint(s);
 		const lexChanged =
@@ -270,9 +284,10 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				`폴더의 노트 ${count(scopePaths.length)}개를 읽습니다. 처음에는 몇 분쯤 걸리고, 노트가 많으면 더 오래 걸립니다.`,
 			);
 			recommend = true;
-		} else if (missing > 0 || foldersChanged || lexChanged || protectedChanged) {
+		} else if (foldersChanged || lexChanged || protectedChanged) {
 			const why: string[] = [];
 			if (missing > 0) why.push(`아직 읽지 않은 노트 ${count(missing)}개`);
+			if (changed > 0) why.push(`고친 노트 ${count(changed)}개`);
 			if (foldersChanged) why.push("폴더 설정 변경");
 			if (lexChanged) why.push("주제어 목록 변경");
 			if (protectedChanged) why.push("보호 단어 변경");
@@ -282,11 +297,31 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				`${why.join(" · ")} — 버튼을 눌러야 검색에 반영됩니다.`,
 			);
 			recommend = true;
+		} else if (missing + changed > 0) {
+			const why: string[] = [];
+			if (missing > 0) why.push(`아직 읽지 않은 노트 ${count(missing)}개`);
+			if (changed > 0) why.push(`고친 노트 ${count(changed)}개`);
+			// 자동 반영이 곧 처리할 만큼이면 권하기만 하고, 많으면(자동으로 하지 않는 양) 버튼을 강조한다
+			const soon = s.autoIndex && missing + changed <= AUTO_INDEX_MAX_NOTES;
+			say(
+				soon ? "ok" : "warn",
+				soon
+					? "✅ 검색 준비 완료 — 바뀐 노트는 곧 자동으로 반영됩니다"
+					: "⚠️ [색인 업데이트]가 필요합니다",
+				soon
+					? `${why.join(" · ")} — 1분쯤 뒤 알아서 다시 읽습니다. 지금 바로 반영하려면 [색인 업데이트]를 누르세요.`
+					: `${why.join(" · ")} — 버튼을 눌러야 검색에 반영됩니다.`,
+			);
+			recommend = !soon;
 		} else {
 			say(
 				"ok",
 				"✅ 검색 준비 완료",
-				`노트 ${count(notes)}개를 찾을 수 있습니다. 문장을 선택하고 우클릭 → ‘선택 텍스트로 참고자료 검색’을 누르세요. 노트를 새로 쓰거나 고친 뒤에는 [색인 업데이트]를 눌러 주세요.`,
+				`노트 ${count(notes)}개를 찾을 수 있습니다. 문장을 선택하고 우클릭 → ‘선택 텍스트로 참고자료 검색’을 누르세요. ${
+					s.autoIndex
+						? "노트를 새로 쓰거나 고치면 1분쯤 뒤 자동으로 반영됩니다."
+						: "노트를 새로 쓰거나 고친 뒤에는 [색인 업데이트]를 눌러 주세요."
+				}`,
 			);
 		}
 
@@ -323,7 +358,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			.onClick(async () => {
 				btn.setButtonText("색인 업데이트 중…").setDisabled(true);
 				await plugin.runReindex();
-				this.display();
+				this.refreshAfterWork();
 			});
 		if (recommend) btn.setCta();
 	}
@@ -795,6 +830,20 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						this.plugin.refreshRecallViewsUI();
 					});
 			});
+		new Setting(el)
+			.setName("고친 노트 자동 반영")
+			.setDesc(
+				`켜면(기본) 노트를 새로 쓰거나 고친 뒤 1분쯤 조용하면 그 노트만 알아서 다시 읽습니다 — 고친 문단만 다시 읽고, API 키가 있으면 그 문단만 임베딩합니다(문단 하나에 0.1원 안팎). 한꺼번에 ${AUTO_INDEX_MAX_NOTES}개 넘게 바뀌었거나 폴더·주제어 목록을 바꾼 뒤에는 자동으로 하지 않고 ‘기본’ 탭의 [색인 업데이트]를 기다립니다. 끄면 [색인 업데이트]를 누를 때만 반영합니다.`,
+			)
+			.addToggle((toggle) => {
+				toggle
+					.setValue(this.plugin.settings.autoIndex)
+					.onChange(async (value) => {
+						this.plugin.settings.autoIndex = value;
+						await this.plugin.saveSettings();
+						if (value) this.plugin.kickAutoIndex();
+					});
+			});
 	}
 
 	private renderChat(el: HTMLElement): void {
@@ -1028,16 +1077,20 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			warning: true,
 		});
 		if (!ok) return;
-		s.lexicons = s.lexicons.filter((l) => l.id !== lex.id);
-		for (const p of s.profiles) {
-			p.lexiconIds = p.lexiconIds.filter((id) => id !== lex.id);
-		}
-		const db = this.plugin.db;
-		if (db) {
+		// 색인·임베딩이 도는 중에 DB를 고치고 저장하면 그 작업의 트랜잭션이 깨진다(sql.js는 저장할 때
+		// DB를 닫았다 다시 연다) — 같은 잠금 안에서 하고, 다른 작업이 도는 중이면 아무것도 지우지 않는다.
+		const ran = await this.plugin.withBusy(async () => {
+			const db = this.plugin.db;
+			if (!db) return;
 			db.run("DELETE FROM note_lexicon_keys WHERE lexicon_id = ?", [lex.id]);
 			db.run("DELETE FROM key_embeddings WHERE scope = ?", [lexScope(lex.id)]);
 			this.plugin.markDbDirty();
 			await this.plugin.persistDb();
+		});
+		if (!ran) return;
+		s.lexicons = s.lexicons.filter((l) => l.id !== lex.id);
+		for (const p of s.profiles) {
+			p.lexiconIds = p.lexiconIds.filter((id) => id !== lex.id);
 		}
 		await this.plugin.saveSettings();
 		this.plugin.rerunRecallViewsSearch();
@@ -1177,7 +1230,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 					await this.prepareLexicon(lex, ta.value, (label) =>
 						btn.setButtonText(label),
 					);
-					this.display();
+					this.refreshAfterWork();
 				});
 			});
 
@@ -1216,6 +1269,13 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		setLabel: (label: string) => void,
 	): Promise<void> {
 		const plugin = this.plugin;
+		// 다른 작업(색인·임베딩)이 도는 중이면 시작하지 않는다 — 동의어 비용만 쓰고 뒤 단계가 건너뛰어지지 않게
+		if (plugin.isBusy()) {
+			new Notice(
+				"A4P Sermon Desk: 다른 작업이 진행 중입니다. 잠시 후 다시 눌러 주세요.",
+			);
+			return;
+		}
 		lex.raw = raw;
 		lex.keywords = parseDoctrineRaw(raw);
 		await plugin.saveSettings();
@@ -1240,15 +1300,20 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				);
 				await plugin.saveSettings();
 				// 재색인·압축과 겹치지 않게 DB 작업 잠금 안에서 돈다
-				await plugin.withBusy(async () => {
+				const ran = await plugin.withBusy(async () => {
 					const db = await plugin.whenDbReady();
 					if (!db) return;
 					plugin.markDbDirty();
-					await embedLexiconKeys(db, lex, apiKey, (p: LexiconProgress) =>
-						setLabel(`임베딩 중 ${p.done}/${p.total}`),
-					);
-					await plugin.persistDb();
+					try {
+						await embedLexiconKeys(db, lex, apiKey, (p: LexiconProgress) =>
+							setLabel(`임베딩 중 ${p.done}/${p.total}`),
+						);
+					} finally {
+						// 중간에 실패해도 이미 받은 임베딩(비용을 낸 것)은 남긴다
+						await plugin.persistDb();
+					}
 				});
+				if (!ran) return;
 			} catch (e) {
 				console.error("[a4p-sermon-desk] lexicon prepare", e);
 				new Notice(
@@ -1260,7 +1325,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 		}
 
 		setLabel("노트와 연결하는 중…");
-		await plugin.runReindex();
+		if (!(await plugin.runReindex())) return;
 		new Notice(
 			apiKey
 				? `A4P Sermon Desk: ‘${lex.name}’ 주제어 준비 완료 — 주제어 ${count(total)}개`
@@ -1340,7 +1405,6 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 							);
 						},
 					);
-					await this.plugin.persistDb();
 					new Notice(
 						`태그 임베딩 완료: ${res.embedded}개 신규 / ${res.skipped}개 기존`,
 					);
@@ -1354,6 +1418,10 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						);
 					}
 				} finally {
+					// 중간에 실패해도 이미 받은 임베딩(비용을 낸 것)은 남긴다
+					await this.plugin.persistDb().catch((e) =>
+						console.error("[a4p-sermon-desk] tag embed save", e),
+					);
 					refresh();
 				}
 			}));
@@ -1439,7 +1507,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 			btn.onClick(async () => {
 				btn.setButtonText("반영 중…").setDisabled(true);
 				await this.plugin.runRetokenize();
-				this.display();
+				this.refreshAfterWork();
 			});
 		});
 		renderStatus();
@@ -1493,7 +1561,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 						if (!ok) return;
 						btn.setButtonText("전체 재색인 중…").setDisabled(true);
 						await this.plugin.runReindex(true);
-						this.display();
+						this.refreshAfterWork();
 					});
 			});
 
@@ -1516,7 +1584,7 @@ export class WeightedRecallSettingTab extends PluginSettingTab {
 				btn.setButtonText("색인 압축").onClick(async () => {
 					btn.setButtonText("압축 중…").setDisabled(true);
 					await this.plugin.runCompact();
-					this.display();
+					this.refreshAfterWork();
 				});
 				if (worthCompacting) btn.setCta();
 			});

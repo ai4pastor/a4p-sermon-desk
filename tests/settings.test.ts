@@ -774,3 +774,51 @@ describe("어휘 사전(렉시콘) — v3→v4 백필·정제", () => {
 		expect(fb.chatRole).toBe(DEFAULT_CHAT_ROLE_SERMON);
 	});
 });
+
+describe("salvageSettings — 알아볼 수 없는 data.json에서 살릴 수 있는 값 살리기", () => {
+	it("folders가 깨져도 API 키·주제어 목록·자동 반영 설정은 남는다", async () => {
+		const { salvageSettings } = await import("../src/settings");
+		const s = salvageSettings({
+			folders: "깨짐",
+			openaiApiKey: "sk-test",
+			autoIndex: false,
+			lexicons: [
+				{
+					id: "doctrine",
+					name: "교리",
+					fields: ["doctrine"],
+					domain: "신학",
+					raw: "[[칭의]]",
+					keywords: ["칭의"],
+					synonyms: { 칭의: ["의롭다 하심"] },
+				},
+			],
+		});
+		expect(s).not.toBeNull();
+		expect(s!.folders).toEqual([]);
+		expect(s!.excludedFolders).toEqual([".trash/"]);
+		expect(s!.openaiApiKey).toBe("sk-test");
+		expect(s!.autoIndex).toBe(false);
+		expect(s!.lexicons[0].synonyms).toEqual({ 칭의: ["의롭다 하심"] });
+		// 정규화를 거쳐 기본 테마가 생긴다
+		expect(s!.profiles.length).toBeGreaterThan(0);
+		expect(s!.profiles.some((p) => p.id === s!.activeProfileId)).toBe(true);
+	});
+	it("객체가 아니면 null", async () => {
+		const { salvageSettings } = await import("../src/settings");
+		expect(salvageSettings("문자열")).toBeNull();
+		expect(salvageSettings([1, 2])).toBeNull();
+		expect(salvageSettings(null)).toBeNull();
+	});
+	it("자동 반영은 값이 없으면 켜짐(기본)", async () => {
+		const { normalizeSettings, DEFAULT_SETTINGS } = await import(
+			"../src/settings"
+		);
+		const raw = { ...DEFAULT_SETTINGS } as Record<string, unknown>;
+		delete raw.autoIndex;
+		expect(normalizeSettings(raw as never).autoIndex).toBe(true);
+		expect(
+			normalizeSettings({ ...DEFAULT_SETTINGS, autoIndex: false }).autoIndex,
+		).toBe(false);
+	});
+});

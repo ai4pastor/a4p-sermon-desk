@@ -2,6 +2,7 @@ import {
 	type Editor,
 	Notice,
 	Plugin,
+	normalizePath,
 	TAbstractFile,
 	TFile,
 	TFolder,
@@ -16,6 +17,7 @@ import {
 	migrateToFlat,
 	mirrorActiveWeights,
 	normalizeSettings,
+	salvageSettings,
 } from "./settings";
 import { WeightedRecallSettingTab } from "./settings-tab";
 import { createIdeaMemo } from "./idea-memo-create";
@@ -26,7 +28,11 @@ import {
 	saveDb,
 	type CompactResult,
 } from "./db/persistence";
-import { retokenizeAllChunks, runIndex } from "./indexer/indexer";
+import {
+	AUTO_INDEX_MAX_NOTES,
+	retokenizeAllChunks,
+	runIndex,
+} from "./indexer/indexer";
 import {
 	getMeta,
 	setMeta,
@@ -50,7 +56,8 @@ import {
 	scanVault,
 } from "./indexer/scanner";
 import { embedMissingChunks } from "./embedder/embed-all";
-import { embedTexts } from "./embedder/openai";
+import { countMissingChunks } from "./db/embeddings";
+import { embedTexts, EMBEDDING_MODEL } from "./embedder/openai";
 import { bm25Search, resetBm25Cache } from "./search/bm25";
 import { resetVectorCache } from "./search/vector";
 import { hybridSearch } from "./search/hybrid";
@@ -99,6 +106,13 @@ type VaultOp =
 /** 삭제·이름 변경 후 index.db(설치본 100MB급) 저장을 묶는 지연 시간. */
 const VAULT_SAVE_DELAY_MS = 30_000;
 
+/** 고친 노트 자동 반영 — 마지막으로 노트가 바뀐 뒤 이만큼 조용하면 바뀐 노트만 다시 색인한다. */
+const AUTO_INDEX_DELAY_MS = 60_000;
+/** 자동으로 임베딩할 청크 수 — 넘으면(키를 막 넣은 볼트 등) 버튼을 기다린다. */
+const AUTO_EMBED_MAX_CHUNKS = 200;
+/** 자동 반영 뒤 index.db 저장을 묶는 시간 — 글 쓰는 내내 큰 파일을 다시 쓰지 않게(잃어도 다음에 다시 반영된다). */
+const AUTO_SAVE_DELAY_MS = 10 * 60_000;
+
 /** 압축 뒤 옛 DB를 닫기까지의 유예 — 임베딩 API 대기(30초 × 재시도)를 넉넉히 덮는다. */
 const RETIRED_DB_CLOSE_MS = 120_000;
 
@@ -117,6 +131,12 @@ export default class WeightedRecallPlugin extends Plugin {
 	private pendingVaultOps: VaultOp[] = [];
 	/** 지연 저장 타이머 — 삭제·이름 변경마다 index.db를 다시 쓰지 않도록 묶는다 */
 	private saveTimer: number | null = null;
+	/** 지연 저장이 예정된 시각 — 더 급한 저장 요청이 오면 앞당기고, 느긋한 요청은 급한 예정을 미루지 않는다 */
+	private saveDueAt = 0;
+	/** 고친 노트 자동 반영 타이머 — 노트가 바뀔 때마다 다시 잰다 */
+	private autoIndexTimer: number | null = null;
+	/** DB가 바뀔 때마다 오르는 번호 — 저장하는 사이에 들어온 변경을 '저장됨'으로 잘못 표시하지 않게 */
+	private dbGen = 0;
 	/** index.db 불러오기 상태 — onload를 막지 않도록 레이아웃 준비 뒤(또는 첫 사용 때) 읽는다 */
 	dbStatus: "loading" | "ready" | "failed" = "loading";
 	/** 형태소 재계산이 도는 중 — 설정 탭이 '멈춤'(진행 기록만 남음)과 '진행 중'을 구별한다 */
@@ -269,6 +289,14 @@ export default class WeightedRecallPlugin extends Plugin {
 		// 112MB 읽기 1~3초, 큰 볼트의 385MB면 수 초~10초).
 		this.app.workspace.onLayoutReady(() => {
 			void this.startDbLoad();
+			// 노트를 새로 쓰거나 고치면 잠시 뒤 그 노트만 조용히 다시 색인한다(설정 「고친 노트 자동 반영」).
+			// 옵시디언은 켤 때 파일마다 create를 내므로 레이아웃이 준비된 뒤에 듣는다.
+			this.registerEvent(
+				this.app.vault.on("modify", (file) => this.onVaultTouch(file)),
+			);
+			this.registerEvent(
+				this.app.vault.on("create", (file) => this.onVaultTouch(file)),
+			);
 		});
 
 		// ── DEV 전용 디버그 커맨드 (production 빌드에서 자동 제거) ──
@@ -567,7 +595,8 @@ export default class WeightedRecallPlugin extends Plugin {
 				active: focus,
 			});
 		}
-		workspace.revealLeaf(leaf);
+		// 사이드바 뒤쪽 탭에 있던 패널은 드러난 뒤에야 뷰가 만들어진다 — 기다리지 않으면 첫 검색이 조용히 사라진다.
+		await workspace.revealLeaf(leaf);
 		return leaf.view instanceof RecallView ? leaf.view : null;
 	}
 
@@ -671,19 +700,99 @@ export default class WeightedRecallPlugin extends Plugin {
 		// 불러오는 동안 쌓인 볼트 삭제·이름 변경 반영 — 작업 중이면 그 작업이 끝날 때 반영된다
 		if (!this.busy) this.flushPendingVaultOps();
 		this.settingTab?.refreshIfShown();
+		// 옵시디언이 꺼져 있던 사이(다른 기기·동기화)에 바뀐 노트도 한 번 살핀다
+		this.scheduleAutoIndex();
 	}
 
-	/** DB를 쓰는 작업을 한 번에 하나만 — 설정 탭의 임베딩 작업도 이 잠금을 쓴다(압축·재색인과 겹치지 않게). */
-	async withBusy(fn: () => Promise<void>): Promise<void> {
+	/** 다른 작업(색인·임베딩·압축)이 도는 중인지 — 여러 단계짜리 버튼이 비용을 쓰기 전에 확인한다. */
+	isBusy(): boolean {
+		return this.busy;
+	}
+
+	/**
+	 * DB를 쓰는 작업을 한 번에 하나만 — 설정 탭의 임베딩 작업도 이 잠금을 쓴다(압축·재색인과 겹치지 않게).
+	 * @returns 실행했으면 true, 다른 작업이 도는 중이라 하지 않았으면 false(안내는 여기서 띄운다).
+	 */
+	async withBusy(fn: () => Promise<void>): Promise<boolean> {
 		if (this.busy) {
 			new Notice(
 				"A4P Sermon Desk: 다른 작업이 진행 중입니다. 잠시 후 다시 시도해주세요.",
 			);
-			return;
+			return false;
 		}
 		this.busy = true;
 		try {
 			await fn();
+		} finally {
+			this.busy = false;
+			this.flushPendingVaultOps();
+		}
+		return true;
+	}
+
+	// ── 고친 노트 자동 반영 ──────────────────────────────────────────
+
+	/** 노트가 새로 생기거나 바뀜 — 검색 범위 안의 노트면 자동 반영을 (다시) 잰다. */
+	private onVaultTouch(file: TAbstractFile): void {
+		if (!this.settings.autoIndex) return;
+		if (!(file instanceof TFile) || file.extension !== "md") return;
+		if (!categorizeFile(file.path, this.settings)) return;
+		this.scheduleAutoIndex();
+	}
+
+	/** 설정에서 자동 반영을 켰을 때 — 그동안 바뀐 노트를 곧 살핀다. */
+	kickAutoIndex(): void {
+		this.scheduleAutoIndex();
+	}
+
+	private scheduleAutoIndex(): void {
+		if (!this.settings.autoIndex || this.unloaded) return;
+		if (this.autoIndexTimer !== null) window.clearTimeout(this.autoIndexTimer);
+		this.autoIndexTimer = window.setTimeout(() => {
+			this.autoIndexTimer = null;
+			void this.runAutoIndex();
+		}, AUTO_INDEX_DELAY_MS);
+	}
+
+	/**
+	 * 새로 쓰거나 고친 노트만 조용히 다시 색인한다 — 알림 없이, 글이 바뀐 청크만 다시 읽고(나머지는 물려받음),
+	 * API 키가 있으면 그 청크만 임베딩한다. 전체를 다시 만들어야 하거나 폴더·주제어 설정이 바뀌었거나
+	 * 바뀐 노트가 많으면 하지 않는다 — 그때는 상태 카드가 [색인 업데이트]를 권한다.
+	 */
+	private async runAutoIndex(): Promise<void> {
+		if (this.unloaded || !this.settings.autoIndex) return;
+		const db = this.db;
+		if (!db) return;
+		if (this.busy) {
+			this.scheduleAutoIndex();
+			return;
+		}
+		this.busy = true;
+		try {
+			const r = await runIndex(this.app, db, this.settings, {
+				quietMax: AUTO_INDEX_MAX_NOTES,
+			});
+			if (r.skipped || r.added + r.updated + r.removed === 0) return;
+			this.markDbDirty();
+			this.scheduleSave(AUTO_SAVE_DELAY_MS);
+			if (__DEV__) {
+				console.log(
+					`[a4p-sermon-desk] 자동 반영: 추가 ${r.added} · 변경 ${r.updated} · 삭제 ${r.removed}, 청크 ${r.chunks}(물려받음 ${r.reusedChunks})`,
+				);
+			}
+			const apiKey = this.settings.openaiApiKey.trim();
+			if (
+				apiKey &&
+				countMissingChunks(db, EMBEDDING_MODEL) <= AUTO_EMBED_MAX_CHUNKS
+			) {
+				await embedMissingChunks(db, apiKey);
+				this.markDbDirty();
+			}
+		} catch (e) {
+			// 조용한 작업 — 실패해도 알림은 띄우지 않는다. 다음에 노트가 바뀌거나 버튼을 누르면 다시 한다.
+			if (!this.unloaded) {
+				console.error("[a4p-sermon-desk] 자동 반영 실패", e);
+			}
 		} finally {
 			this.busy = false;
 			this.flushPendingVaultOps();
@@ -716,6 +825,8 @@ export default class WeightedRecallPlugin extends Plugin {
 					newPath: file.path,
 					isFolder: false,
 				});
+				// 범위 밖에 있다가 들어온 노트는 색인에 없다 — 자동 반영이 읽는다
+				this.onVaultTouch(file);
 			} else if (oldPath.endsWith(".md")) {
 				// .md → 다른 확장자: 더는 색인 대상이 아니다
 				this.queueVaultOp({ kind: "delete", path: oldPath, isFolder: false });
@@ -759,7 +870,7 @@ export default class WeightedRecallPlugin extends Plugin {
 		// 이름 변경은 chunks.note_path를 제자리에서 바꿔 COUNT+MAX 지문이 안 변한다
 		resetBm25Cache();
 		resetVectorCache();
-		this.dbDirty = true;
+		this.markDbDirty();
 		this.scheduleSave();
 	}
 
@@ -793,9 +904,17 @@ export default class WeightedRecallPlugin extends Plugin {
 		return n;
 	}
 
-	/** 지연 저장 — 마지막 변경 후 일정 시간 뒤 한 번만 index.db를 쓴다(busy면 다시 미룸). */
-	private scheduleSave(): void {
-		if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+	/**
+	 * 지연 저장 — 마지막 변경 후 일정 시간 뒤 한 번만 index.db를 쓴다(busy면 다시 미룸).
+	 * 이미 더 이른 저장이 예정돼 있으면 더 느긋한 요청(자동 반영의 10분)이 그것을 미루지 않는다.
+	 */
+	private scheduleSave(delayMs = VAULT_SAVE_DELAY_MS): void {
+		const due = Date.now() + delayMs;
+		if (this.saveTimer !== null) {
+			if (delayMs > VAULT_SAVE_DELAY_MS && this.saveDueAt <= due) return;
+			window.clearTimeout(this.saveTimer);
+		}
+		this.saveDueAt = due;
 		this.saveTimer = window.setTimeout(() => {
 			this.saveTimer = null;
 			if (this.busy) {
@@ -803,10 +922,15 @@ export default class WeightedRecallPlugin extends Plugin {
 				return;
 			}
 			if (!this.dbDirty) return;
-			this.persistDb().catch((e) =>
-				console.error("[a4p-sermon-desk] deferred save failed", e),
-			);
-		}, VAULT_SAVE_DELAY_MS);
+			this.persistDb().catch((e) => {
+				console.error("[a4p-sermon-desk] deferred save failed", e);
+				if (!this.unloaded) {
+					new Notice(
+						`A4P Sermon Desk: 색인 파일을 저장하지 못했습니다 — ${(e as Error).message}`,
+					);
+				}
+			});
+		}, delayMs);
 	}
 
 	private async runEmbedding(notifyMissingKey: boolean): Promise<void> {
@@ -824,6 +948,7 @@ export default class WeightedRecallPlugin extends Plugin {
 			return;
 		}
 		const progress = new Notice("A4P Sermon Desk: 임베딩 중…", 0);
+		const wasDirty = this.dbDirty;
 		try {
 			this.dbDirty = true;
 			const r = await embedMissingChunks(
@@ -834,7 +959,9 @@ export default class WeightedRecallPlugin extends Plugin {
 						`A4P Sermon Desk: 임베딩 ${p.done}/${p.total}`,
 					),
 			);
-			await this.persistDb();
+			// 새로 만든 임베딩이 없으면 큰 index.db를 다시 쓰지 않는다
+			if (r.embedded > 0 || wasDirty) await this.persistDb();
+			else this.dbDirty = false;
 			progress.hide();
 			if (r.embedded === 0) {
 				new Notice("A4P Sermon Desk: 임베딩할 청크가 없습니다");
@@ -854,6 +981,8 @@ export default class WeightedRecallPlugin extends Plugin {
 				`A4P Sermon Desk: 임베딩 실패 — ${(e as Error).message}`,
 			);
 			console.error("[a4p-sermon-desk] embed failed", e);
+			// 실패하기 전에 받은 배치(이미 비용을 낸 것)는 남긴다 — 잠금이 풀린 뒤 저장된다
+			this.scheduleSave();
 		}
 	}
 
@@ -864,6 +993,10 @@ export default class WeightedRecallPlugin extends Plugin {
 		if (this.saveTimer !== null) {
 			window.clearTimeout(this.saveTimer);
 			this.saveTimer = null;
+		}
+		if (this.autoIndexTimer !== null) {
+			window.clearTimeout(this.autoIndexTimer);
+			this.autoIndexTimer = null;
 		}
 		if (this.db) {
 			// 변경분이 없으면 저장 생략 — 리로드 시 새 인스턴스의 onload와
@@ -946,11 +1079,39 @@ export default class WeightedRecallPlugin extends Plugin {
 			return;
 		}
 		if (data) {
-			console.warn(
-				"[a4p-sermon-desk] 알 수 없는 설정 형식, 기본값으로 초기화",
+			// 알아볼 수 없는 모양 — 기본값으로 덮어쓰기 전에 원본을 남기고, 살릴 수 있는 값은 살린다
+			// (예전에는 조용히 기본값으로 덮어써 API 키·주제어 목록·테마가 사라졌다).
+			console.warn("[a4p-sermon-desk] 알 수 없는 설정 형식", data);
+			const backup = normalizePath(
+				`${this.manifest.dir}/data.json.unrecognized-${Date.now().toString(36)}.bak`,
 			);
+			let backedUp = false;
+			try {
+				await this.app.vault.adapter.write(
+					backup,
+					JSON.stringify(data, null, "\t"),
+				);
+				backedUp = true;
+			} catch (e) {
+				console.error("[a4p-sermon-desk] 설정 원본 백업 실패", e);
+			}
+			const salvaged = salvageSettings(data);
+			if (salvaged) {
+				this.settings = salvaged;
+				this.migratedThisLoad = true;
+				await this.saveSettings();
+				new Notice(
+					`A4P Sermon Desk: 설정 파일의 모양이 예상과 달라, 읽을 수 있는 값만 가져왔습니다 — 설정 창에서 폴더를 확인해 주세요.${backedUp ? ` 원본은 플러그인 폴더의 ${backup.split("/").pop()}에 남겼습니다.` : ""}`,
+					15000,
+				);
+				return;
+			}
 		}
-		this.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+		// 기본값도 정규화를 거친다 — 그래야 처음 설치한 볼트에 기본 테마(설교·연구)가 생긴다.
+		// (정규화 없이 쓰면 테마 목록이 비어, 첫 세션의 폴더 점수·주제어 목록 연결이 저장되지 않았다.)
+		this.settings = normalizeSettings(
+			JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+		);
 		await this.saveSettings();
 	}
 
@@ -973,7 +1134,7 @@ export default class WeightedRecallPlugin extends Plugin {
 
 	/** 보호 단어 변경을 형태소 색인에 반영 — 임베딩 유지, API 비용 0. 설정 탭 버튼이 호출. */
 	async runRetokenize(): Promise<void> {
-		return this.withBusy(async () => {
+		await this.withBusy(async () => {
 			await this.whenDbReady();
 			if (!this.db) {
 				new Notice("A4P Sermon Desk: DB가 로드되지 않았습니다");
@@ -1045,8 +1206,11 @@ export default class WeightedRecallPlugin extends Plugin {
 		}
 	}
 
-	/** 재색인(기본 변경분만, force면 전체) — 설정 탭 버튼이 호출. */
-	async runReindex(force = false): Promise<void> {
+	/**
+	 * 재색인(기본 변경분만, force면 전체) — 설정 탭 버튼이 호출.
+	 * @returns 다른 작업이 도는 중이라 시작하지 못했으면 false.
+	 */
+	async runReindex(force = false): Promise<boolean> {
 		return this.withBusy(async () => {
 			await this.whenDbReady();
 			if (!this.db) {
@@ -1060,6 +1224,7 @@ export default class WeightedRecallPlugin extends Plugin {
 			try {
 				await preloadMorpheme();
 				progress.setMessage("A4P Sermon Desk: 인덱싱 0/?");
+				const wasDirty = this.dbDirty;
 				this.dbDirty = true;
 				const result = await runIndex(
 					this.app,
@@ -1075,7 +1240,9 @@ export default class WeightedRecallPlugin extends Plugin {
 							),
 					},
 				);
-				await this.persistDb();
+				// 바뀐 노트가 없으면 큰 index.db를 다시 쓰지 않는다
+				if (result.changedDb || wasDirty) await this.persistDb();
+				else this.dbDirty = false;
 				progress.hide();
 				if (result.mode === "full") {
 					new Notice(
@@ -1111,7 +1278,7 @@ export default class WeightedRecallPlugin extends Plugin {
 
 	/** 색인 압축 — 범위를 줄인 뒤 남는 빈 공간을 걷어낸다(내용·임베딩 그대로, API 비용 0). 설정 탭 버튼이 호출. */
 	async runCompact(): Promise<void> {
-		return this.withBusy(async () => {
+		await this.withBusy(async () => {
 			const old = await this.whenDbReady();
 			if (!old) {
 				new Notice("A4P Sermon Desk: DB가 로드되지 않았습니다");
@@ -1184,11 +1351,19 @@ export default class WeightedRecallPlugin extends Plugin {
 	/** DB가 변경되었음을 표시 — 다음 persistDb/unload에서 저장 대상이 된다 */
 	markDbDirty(): void {
 		this.dbDirty = true;
+		this.dbGen++;
 	}
 
 	async persistDb() {
 		if (!this.db) return;
+		// 파일을 쓰는 동안(큰 색인은 1초 남짓) 들어온 변경은 이번 저장에 없을 수 있다 —
+		// 그 사이 번호가 올랐으면 '저장됨'으로 표시하지 않고 다시 저장을 잡는다.
+		const gen = this.dbGen;
 		await saveDb(this, this.db);
-		this.dbDirty = false;
+		if (gen === this.dbGen) {
+			this.dbDirty = false;
+		} else if (!this.unloaded) {
+			this.scheduleSave();
+		}
 	}
 }
