@@ -9,6 +9,7 @@ export class AnswerPopupModal extends Modal {
 	private question: string;
 	private message: ChatMessage;
 	private onOpenSourcePopup: (hit: HybridHit) => void;
+	private onSave: () => void;
 	private closed = false;
 	/** MarkdownRenderer가 요구하는 수명 관리용 Component (Modal은 Component가 아님) */
 	private renderComponent = new Component();
@@ -18,8 +19,10 @@ export class AnswerPopupModal extends Modal {
 		question: string,
 		message: ChatMessage,
 		onOpenSourcePopup: (hit: HybridHit) => void,
+		onSave: () => void,
 	) {
 		super(app);
+		this.onSave = onSave;
 		this.question = question;
 		this.message = message;
 		this.onOpenSourcePopup = onOpenSourcePopup;
@@ -42,6 +45,12 @@ export class AnswerPopupModal extends Modal {
 			void navigator.clipboard
 				.writeText(this.message.content)
 				.then(() => new Notice("답변이 클립보드에 복사되었습니다"));
+		});
+		const saveBtn = actions.createEl("button", { text: "노트로 저장" });
+		saveBtn.title = "질문·답·근거 링크를 새 노트로 저장 (아이디어 메모 폴더)";
+		saveBtn.addEventListener("click", () => {
+			this.close();
+			this.onSave();
 		});
 
 		const body = contentEl.createDiv({

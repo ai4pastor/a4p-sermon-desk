@@ -71,6 +71,7 @@ import {
 	maxContextCharsFor,
 	type ChatMessage,
 } from "../chat/rag";
+import { createChatMemo } from "../idea-memo-create";
 import { chatComplete } from "../chat/complete";
 
 declare const __DEV__: boolean;
@@ -1474,24 +1475,39 @@ export class RecallView extends ItemView {
 				this.renderChat();
 			},
 			onExpandAnswer: (message) => {
-				const idx = this.chatMessages.indexOf(message);
-				const q =
-					idx > 0 && this.chatMessages[idx - 1].role === "user"
-						? this.chatMessages[idx - 1].content
-						: "";
 				new AnswerPopupModal(
 					this.app,
-					q,
+					this.questionOf(message),
 					message,
 					openSourcePopup,
+					() => this.saveAnswerAsNote(message),
 				).open();
 			},
+			onSaveAnswer: (message) => this.saveAnswerAsNote(message),
 			onOpenSource: (h) => void this.openHit(h),
 			onOpenSourcePopup: openSourcePopup,
 			showAnalysis: this.host.settings.showAnalysis,
 			insertMode: this.host.settings.insertMode,
 			onInsertSource: (h, alt) => this.insertLink(h, alt),
 		});
+	}
+
+	/** 이 답을 부른 질문(바로 앞의 사용자 메시지). */
+	private questionOf(message: ChatMessage): string {
+		const idx = this.chatMessages.indexOf(message);
+		return idx > 0 && this.chatMessages[idx - 1].role === "user"
+			? this.chatMessages[idx - 1].content
+			: "";
+	}
+
+	/** 채팅 문답 하나를 새 노트로 — 질문·답·근거 문단 링크(아이디어 메모 폴더·템플릿을 함께 쓴다). */
+	private saveAnswerAsNote(message: ChatMessage): void {
+		void createChatMemo(
+			{ app: this.app, settings: this.host.settings },
+			this.questionOf(message),
+			message.content,
+			message.sources ?? [],
+		);
 	}
 
 	private newConversation(): void {

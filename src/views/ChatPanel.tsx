@@ -23,6 +23,8 @@ export interface ChatPanelProps {
 	onNewConversation: () => void;
 	onToggleTurn: (qIdx: number) => void;
 	onExpandAnswer: (message: ChatMessage) => void;
+	/** 이 답(과 그 질문·근거 링크)을 새 노트로 남긴다. */
+	onSaveAnswer: (message: ChatMessage) => void;
 	onOpenSource: (hit: HybridHit) => void;
 	onOpenSourcePopup: (hit: HybridHit) => void;
 	/** 🔬 분석 — 출처 카드에 점수 막대 표시. */
@@ -191,6 +193,7 @@ function ChatPanel(props: ChatPanelProps) {
 									app={props.app}
 									component={props.component}
 									onExpandAnswer={props.onExpandAnswer}
+									onSaveAnswer={props.onSaveAnswer}
 									onOpenSource={props.onOpenSource}
 									onOpenSourcePopup={props.onOpenSourcePopup}
 									showAnalysis={props.showAnalysis}
@@ -222,6 +225,7 @@ function AnswerBlock(props: {
 	app: App;
 	component: Component;
 	onExpandAnswer: (message: ChatMessage) => void;
+	onSaveAnswer: (message: ChatMessage) => void;
 	onOpenSource: (hit: HybridHit) => void;
 	onOpenSourcePopup: (hit: HybridHit) => void;
 	showAnalysis: boolean;
@@ -280,6 +284,13 @@ function AnswerBlock(props: {
 						title="답변 전체를 클립보드에 복사"
 					>
 						복사
+					</button>
+					<button
+						class="wr-chat-action-btn"
+						onClick={() => props.onSaveAnswer(message)}
+						title="질문·답·근거 링크를 새 노트로 저장 (아이디어 메모 폴더) — 채팅 대화는 옵시디언을 닫으면 사라집니다"
+					>
+						노트로 저장
 					</button>
 				</div>
 			</div>

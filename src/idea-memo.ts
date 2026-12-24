@@ -114,3 +114,31 @@ export function composeIdeaMemo(input: IdeaMemoInput): string {
 	);
 	return `---\n${fm.join("\n")}\n---\n\n${callout}\n${IDEA_MEMO_THOUGHTS_HEADING}\n\n`;
 }
+
+export interface ChatMemoInput {
+	question: string;
+	answer: string;
+	/** 답이 근거로 삼은 문단의 링크 — 답 속 출처 번호 [1], [2]…와 같은 차례(호출자가 generateMarkdownLink로 생성). */
+	sourceLinks: string[];
+	now: Date;
+}
+
+/** 채팅 문답 노트에서 근거 목록에 붙는 제목. */
+export const CHAT_MEMO_SOURCES_HEADING = "## 근거 노트";
+
+/**
+ * 채팅 문답을 노트로: frontmatter(created/modified) + 질문 콜아웃 + 답 원문 + 번호 붙은 근거 링크 목록
+ * + `## 내 생각`. 답 속의 [1] 번호는 그대로 두고, 같은 번호의 링크를 목록으로 달아 백링크가 남게 한다.
+ */
+export function composeChatMemo(input: ChatMemoInput): string {
+	const stamp = formatFmDate(input.now);
+	const question = buildCallout("질문", input.question, "question");
+	const answer = input.answer.replace(/\r\n?/g, "\n").trim();
+	const sources =
+		input.sourceLinks.length > 0
+			? `${CHAT_MEMO_SOURCES_HEADING}\n\n${input.sourceLinks
+					.map((l, i) => `${i + 1}. ${l}`)
+					.join("\n")}\n\n`
+			: "";
+	return `---\ncreated: ${stamp}\nmodified: ${stamp}\n---\n\n${question}\n${answer}\n\n${sources}${IDEA_MEMO_THOUGHTS_HEADING}\n\n`;
+}

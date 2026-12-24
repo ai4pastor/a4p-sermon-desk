@@ -166,3 +166,55 @@ describe("composeIdeaMemo — frontmatter + 인용 콜아웃", () => {
 		expect(out).toContain("> [!quote]+ [원본](path/원본.md)\n");
 	});
 });
+
+describe("composeChatMemo — 채팅 문답을 노트로", () => {
+	it("질문 콜아웃 · 답 원문 · 번호 붙은 근거 링크 · 내 생각 순서로 조립한다", async () => {
+		const { composeChatMemo, CHAT_MEMO_SOURCES_HEADING } = await import(
+			"../src/idea-memo"
+		);
+		const out = composeChatMemo({
+			question: "칭의란 무엇인가?\n둘째 줄",
+			answer: "\r\n### 요점\r\n- 믿음으로 의롭다 하심 [1]\r\n- 행위가 아님 [2]\r\n",
+			sourceLinks: ["[[로마서 설교#칭의|로마서 설교 › 칭의]]", "[[조각 노트]]"],
+			now: NOW,
+		});
+		expect(out).toBe(
+			[
+				"---",
+				"created: 2026-09-09T13:05",
+				"modified: 2026-09-09T13:05",
+				"---",
+				"",
+				"> [!question]+ 질문",
+				"> 칭의란 무엇인가?",
+				"> 둘째 줄",
+				"",
+				"### 요점",
+				"- 믿음으로 의롭다 하심 [1]",
+				"- 행위가 아님 [2]",
+				"",
+				CHAT_MEMO_SOURCES_HEADING,
+				"",
+				"1. [[로마서 설교#칭의|로마서 설교 › 칭의]]",
+				"2. [[조각 노트]]",
+				"",
+				IDEA_MEMO_THOUGHTS_HEADING,
+				"",
+				"",
+			].join("\n"),
+		);
+	});
+	it("근거가 없으면 근거 묶음을 만들지 않는다", async () => {
+		const { composeChatMemo, CHAT_MEMO_SOURCES_HEADING } = await import(
+			"../src/idea-memo"
+		);
+		const out = composeChatMemo({
+			question: "질문",
+			answer: "노트에서 찾지 못했습니다",
+			sourceLinks: [],
+			now: NOW,
+		});
+		expect(out).not.toContain(CHAT_MEMO_SOURCES_HEADING);
+		expect(out.endsWith(`노트에서 찾지 못했습니다\n\n${IDEA_MEMO_THOUGHTS_HEADING}\n\n`)).toBe(true);
+	});
+});

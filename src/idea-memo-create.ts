@@ -11,8 +11,17 @@ import {
 	normalizePath,
 } from "obsidian";
 import type WeightedRecallPlugin from "./main";
-import { composeIdeaMemo, deriveIdeaTitle, uniqueIdeaPath } from "./idea-memo";
+import {
+	composeChatMemo,
+	composeIdeaMemo,
+	deriveIdeaTitle,
+	uniqueIdeaPath,
+} from "./idea-memo";
+import { calloutAlias } from "./insert";
 import { normalizeIdeaCallout } from "./settings";
+
+/** 메모를 만드는 데 필요한 것만 — 플러그인 본체나 패널(뷰)이 넘긴다. */
+export type MemoHost = Pick<WeightedRecallPlugin, "app" | "settings">;
 
 /** Templater 내부 API 중 쓰는 부분만 — 단축키 "템플릿 삽입"이 호출하는 메서드와 같다. */
 interface TemplaterApi {
@@ -125,21 +134,8 @@ export async function createIdeaMemo(
 		new Notice("A4P Sermon Desk: 아이디어 메모로 만들 텍스트를 먼저 선택하세요");
 		return;
 	}
-	const folderSetting = settings.ideaMemoFolder.trim();
-	if (!folderSetting) {
-		new Notice(
-			"A4P Sermon Desk: 아이디어 메모 폴더가 설정되지 않았습니다 — 설정 › 💡 아이디어 메모",
-		);
-		return;
-	}
-	const folderPath = normalizePath(folderSetting);
-	const folder = app.vault.getAbstractFileByPath(folderPath);
-	if (!(folder instanceof TFolder)) {
-		new Notice(
-			`A4P Sermon Desk: 아이디어 메모 폴더를 찾을 수 없습니다: ${folderPath} — 옵시디언에서 먼저 만들어 주세요`,
-		);
-		return;
-	}
+	const folder = memoFolder(plugin);
+	if (!folder) return;
 
 	const now = new Date();
 	const title = deriveIdeaTitle(selection, now);
@@ -160,22 +156,102 @@ export async function createIdeaMemo(
 		new Notice("A4P Sermon Desk: 원본을 알 수 없어 출처 링크 없이 생성합니다");
 	}
 
+	await createAndOpenMemo(
+		plugin,
+		path,
+		composeIdeaMemo({
+			selection,
+			sourceLink,
+			calloutType: normalizeIdeaCallout(settings.ideaMemoCallout),
+			now,
+		}),
+		"아이디어 메모",
+	);
+}
+
+/**
+ * 채팅 문답 하나를 노트로 남긴다 — 아이디어 메모와 같은 폴더·같은 템플릿.
+ * 질문 콜아웃 + 답 + 근거 문단 링크(답 속 번호와 같은 차례) + `## 내 생각`. 채팅 대화는 저장되지 않으므로
+ * 남길 답은 이렇게 노트로 옮긴다.
+ */
+export async function createChatMemo(
+	plugin: MemoHost,
+	question: string,
+	answer: string,
+	sources: { notePath: string; noteTitle: string; heading: string | null }[],
+): Promise<void> {
+	const { app } = plugin;
+	const folder = memoFolder(plugin);
+	if (!folder) return;
+	const now = new Date();
+	const path = uniqueIdeaPath(
+		folder.path,
+		deriveIdeaTitle(question, now),
+		(p) => app.vault.getAbstractFileByPath(p) !== null,
+	);
+	const sourceLinks = sources.map((s) => {
+		const file = app.vault.getAbstractFileByPath(s.notePath);
+		const alias = calloutAlias(s.noteTitle, s.heading);
+		if (file instanceof TFile) {
+			try {
+				return app.fileManager.generateMarkdownLink(
+					file,
+					path,
+					s.heading ? `#${s.heading}` : "",
+					alias,
+				);
+			} catch {
+				// 아래 기본 모양으로
+			}
+		}
+		return s.heading
+			? `[[${s.noteTitle}#${s.heading}|${alias ?? s.noteTitle}]]`
+			: `[[${s.noteTitle}]]`;
+	});
+	await createAndOpenMemo(
+		plugin,
+		path,
+		composeChatMemo({ question, answer, sourceLinks, now }),
+		"채팅 문답 노트",
+	);
+}
+
+/** 메모를 둘 폴더(설정 › 💡 아이디어 메모). 설정이 비었거나 폴더가 없으면 안내하고 null — 폴더는 만들지 않는다. */
+function memoFolder(plugin: MemoHost): TFolder | null {
+	const folderSetting = plugin.settings.ideaMemoFolder.trim();
+	if (!folderSetting) {
+		new Notice(
+			"A4P Sermon Desk: 메모를 둘 폴더가 설정되지 않았습니다 — 설정 › 기능 › 💡 아이디어 메모의 저장 폴더",
+		);
+		return null;
+	}
+	const folderPath = normalizePath(folderSetting);
+	const folder = plugin.app.vault.getAbstractFileByPath(folderPath);
+	if (!(folder instanceof TFolder)) {
+		new Notice(
+			`A4P Sermon Desk: 아이디어 메모 폴더를 찾을 수 없습니다: ${folderPath} — 옵시디언에서 먼저 만들어 주세요`,
+		);
+		return null;
+	}
+	return folder;
+}
+
+/** 메모 노트를 만들어 새 탭에 열고(커서는 `## 내 생각` 아래), 설정된 템플릿이 있으면 Templater로 실행한다. */
+async function createAndOpenMemo(
+	plugin: MemoHost,
+	path: string,
+	content: string,
+	label: string,
+): Promise<void> {
+	const { app, settings } = plugin;
 	holdTemplaterOffNewFile(app, path);
 	let file: TFile;
 	try {
-		file = await app.vault.create(
-			path,
-			composeIdeaMemo({
-				selection,
-				sourceLink,
-				calloutType: normalizeIdeaCallout(settings.ideaMemoCallout),
-				now,
-			}),
-		);
+		file = await app.vault.create(path, content);
 	} catch (e) {
-		console.error("[a4p-sermon-desk] idea memo create failed", e);
+		console.error("[a4p-sermon-desk] memo create failed", e);
 		new Notice(
-			`A4P Sermon Desk: 아이디어 메모 생성 실패 — ${(e as Error).message}`,
+			`A4P Sermon Desk: ${label} 생성 실패 — ${(e as Error).message}`,
 		);
 		return;
 	}
@@ -183,7 +259,7 @@ export async function createIdeaMemo(
 	// 새 탭 + 소스 모드: 새 탭 기본 보기가 읽기 모드면 Templater가 에디터를 찾지 못한다.
 	const leaf = app.workspace.getLeaf("tab");
 	await leaf.openFile(file, { active: true, state: { mode: "source" } });
-	new Notice(`A4P Sermon Desk: 아이디어 메모 생성 — ${file.basename}`);
+	new Notice(`A4P Sermon Desk: ${label} 생성 — ${file.basename}`);
 
 	// 커서를 본문 끝(## 내 생각 아래 빈 줄)에 — 바로 생각을 적을 수 있고,
 	// 템플릿을 실행할 때는 그 출력이 콜아웃을 쪼개지 않는다.
