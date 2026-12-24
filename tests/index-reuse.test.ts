@@ -372,7 +372,14 @@ describe("runIndex — 조용한 자동 반영은 보호 단어가 바뀌어 있
 });
 
 describe("runIndex — 태그만 바뀐 노트", () => {
-	it("임베딩은 물려받고 어휘 토큰만 새 태그로 다시 만든다", async () => {
+	const termsOf = (m: MiniDb, chunkId: number) =>
+		(
+			m.db.exec("SELECT term FROM chunk_terms WHERE chunk_id = ? ORDER BY rowid", [
+				chunkId,
+			])[0]?.values ?? []
+		).map((r) => String(r[0]));
+
+	it("임베딩을 물려받고, 본문은 다시 분석하지 않고 태그 단어만 갈아 끼운다", async () => {
 		const m = await makeMiniDb();
 		const v = fakeVault();
 		v.write("s/a.md", NOTE);
@@ -395,16 +402,33 @@ describe("runIndex — 태그만 바뀐 노트", () => {
 		v.setTags("s/a.md", ["#은혜", "#믿음"]);
 		tok.calls = [];
 		const r = await runIndex(v.app, m.db, settings);
-		expect(r).toMatchObject({ updated: 1, chunks: 3, reusedChunks: 0, embeddingKept: 2 });
-		// 어휘 토큰은 세 문단 모두 새 태그로 다시 만든다
-		expect(tok.calls).toHaveLength(3);
-		expect(tok.calls[0]).toBe("하나\n[태그: 은혜, 믿음] 첫째 문단 글");
+		expect(r).toMatchObject({
+			updated: 1,
+			chunks: 3,
+			reusedChunks: 0,
+			embeddingKept: 2,
+			tagSwapped: 2,
+		});
+		// 분석기는 새 태그·옛 태그(짧은 글)와, 글을 고친 문단 하나에만 돈다 — 글이 그대로인 문단의 본문은 돌지 않는다
+		expect(tok.calls).toEqual([
+			"[태그: 은혜, 믿음]",
+			"[태그: 은혜]",
+			"둘\n둘째 문단을 고친 글",
+			"[태그: 은혜, 믿음]",
+		]);
 		const after = chunkRows(m, "s/a.md");
 		expect(after.map((c) => c.text)).toEqual([
 			"[태그: 은혜, 믿음] 첫째 문단 글",
 			"[태그: 은혜, 믿음] 둘째 문단을 고친 글",
 			"[태그: 은혜, 믿음] 셋째 문단 글",
 		]);
+		// 물려받은 문단의 토큰 = 본문 토큰 + 새 태그 토큰(옛 태그 토큰은 빠진다)
+		expect(termsOf(m, after[0].id).sort()).toEqual(
+			["하나", "첫째", "문단", "글", "[태그:", "은혜,", "믿음]"].sort(),
+		);
+		expect(termsOf(m, after[2].id).sort()).toEqual(
+			["셋", "셋째", "문단", "글", "[태그:", "은혜,", "믿음]"].sort(),
+		);
 		// 글이 그대로인 두 문단은 임베딩을 그대로 물려받고, 글을 고친 문단만 임베딩이 필요하다
 		expect(after.map((c) => c.embedded)).toEqual([true, false, true]);
 		expect(vecOf(after[0].id)).toEqual(vecsBefore[0]);
@@ -427,8 +451,72 @@ describe("runIndex — 태그만 바뀐 노트", () => {
 		embedAll(m);
 		v.setTags("s/a.md", []);
 		const r = await runIndex(v.app, m.db, settings);
-		expect(r).toMatchObject({ updated: 1, reusedChunks: 0, embeddingKept: 3 });
-		expect(chunkRows(m, "s/a.md").map((c) => c.embedded)).toEqual([true, true, true]);
+		expect(r).toMatchObject({
+			updated: 1,
+			reusedChunks: 0,
+			embeddingKept: 3,
+			tagSwapped: 3,
+		});
+		const rows = chunkRows(m, "s/a.md");
+		expect(rows.map((c) => c.embedded)).toEqual([true, true, true]);
+		expect(termsOf(m, rows[0].id).sort()).toEqual(
+			["하나", "첫째", "문단", "글"].sort(),
+		);
+		m.close();
+	});
+
+	it("옛 토큰에 옛 태그 단어가 그대로 들어 있지 않으면(다르게 쪼개진 옛 색인) 그 문단은 새로 분석한다", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a.md", NOTE);
+		v.setTags("s/a.md", ["#은혜"]);
+		await runIndex(v.app, m.db, settings);
+		embedAll(m);
+		const before = chunkRows(m, "s/a.md");
+		// 첫 문단의 태그 토큰 하나를 지워, 옛 방식으로 다르게 쪼개진 색인을 흉내 낸다
+		m.db.run("DELETE FROM chunk_terms WHERE chunk_id = ? AND term = ?", [
+			before[0].id,
+			"은혜]",
+		]);
+		v.setTags("s/a.md", ["#은혜", "#믿음"]);
+		tok.calls = [];
+		const r = await runIndex(v.app, m.db, settings);
+		expect(r).toMatchObject({ embeddingKept: 3, tagSwapped: 2 });
+		expect(tok.calls).toContain("하나\n첫째 문단 글");
+		expect(tok.calls).not.toContain("둘\n둘째 문단 글");
+		const after = chunkRows(m, "s/a.md");
+		expect(termsOf(m, after[0].id).sort()).toEqual(
+			["하나", "첫째", "문단", "글", "[태그:", "은혜,", "믿음]"].sort(),
+		);
+		m.close();
+	});
+
+	it("본문과 태그 접두를 따로 분석한다 — 영어 본문에 한글 태그가 붙어도 본문은 본문대로", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/book.md", "# Chapter One\n\nThe thought of Thomas Aquinas\n");
+		v.setTags("s/book.md", ["#토마스아퀴나스"]);
+		tok.calls = [];
+		await runIndex(v.app, m.db, settings);
+		expect(tok.calls).toEqual([
+			"Chapter One\nThe thought of Thomas Aquinas",
+			"[태그: 토마스아퀴나스]",
+		]);
+		// 저장되는 글(임베딩 입력)은 예전과 같다 — 접두가 붙은 그대로
+		expect(chunkRows(m, "s/book.md")[0].text).toBe(
+			"[태그: 토마스아퀴나스] The thought of Thomas Aquinas",
+		);
+		m.close();
+	});
+
+	it("작은 노트부터 읽는다(아주 긴 노트가 앞에서 막지 않게)", async () => {
+		const m = await makeMiniDb();
+		const v = fakeVault();
+		v.write("s/a-long.md", "# 긴\n\n" + "긴 글 ".repeat(50) + "\n");
+		v.write("s/b-short.md", "# 짧은\n\n짧은 글\n");
+		tok.calls = [];
+		await runIndex(v.app, m.db, settings);
+		expect(tok.calls[0]).toBe("짧은\n짧은 글");
 		m.close();
 	});
 });

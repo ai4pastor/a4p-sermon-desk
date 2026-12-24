@@ -1302,9 +1302,11 @@ export default class WeightedRecallPlugin extends Plugin {
 						force,
 						protectedFp: this.protectedFp(),
 						protectedTerms: deriveProtectedTerms(this.settings),
-						onProgress: (done, total) =>
+						onProgress: (done, total, big) =>
 							progress.setMessage(
-								`A4P Sermon Desk: 인덱싱 ${done}/${total}`,
+								big
+									? `A4P Sermon Desk: 인덱싱 ${done}/${total} · 긴 노트 읽는 중(문단 ${big.chunkDone}/${big.chunkTotal})`
+									: `A4P Sermon Desk: 인덱싱 ${done}/${total}`,
 							),
 					},
 				);
@@ -1327,7 +1329,7 @@ export default class WeightedRecallPlugin extends Plugin {
 					);
 				} else {
 					new Notice(
-						`A4P Sermon Desk: 재색인 완료 — 추가 ${result.added} · 변경 ${result.updated} · 삭제 ${result.removed} (스킵 ${result.unchanged}), 청크 ${result.chunks}개${result.reusedChunks > 0 ? ` (글이 그대로인 ${result.reusedChunks}개는 다시 만들지 않음)` : ""}${result.embeddingKept > 0 ? ` · 태그만 바뀐 ${result.embeddingKept}개는 임베딩 유지` : ""}`,
+						`A4P Sermon Desk: 재색인 완료 — 추가 ${result.added} · 변경 ${result.updated} · 삭제 ${result.removed} (스킵 ${result.unchanged}), 청크 ${result.chunks}개${result.reusedChunks > 0 ? ` (글이 그대로인 ${result.reusedChunks}개는 다시 만들지 않음)` : ""}${result.embeddingKept > 0 ? ` · 태그만 바뀐 ${result.embeddingKept}개는 임베딩 유지${result.tagSwapped > 0 ? `(그중 ${result.tagSwapped}개는 다시 분석하지 않음)` : ""}` : ""}`,
 					);
 				}
 			} catch (e) {

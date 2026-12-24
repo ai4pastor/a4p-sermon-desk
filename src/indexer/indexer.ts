@@ -20,7 +20,7 @@ import {
 import { countOccurrences, protectedFingerprint } from "../morpheme/protected";
 import { parseFile, parseNoteMeta } from "./parser";
 import { chunkBody } from "./chunker";
-import { tokenize } from "../morpheme";
+import { tokenizeChunk, tokenizeTagPrefix } from "./chunk-tokens";
 import { toIndexLexicons } from "./note-keys";
 import { deleteNoteRows } from "./note-rows";
 import {
@@ -28,6 +28,7 @@ import {
 	copyChunkData,
 	copyEmbedding,
 	deleteChunksById,
+	swapTagTerms,
 	takeOldChunk,
 	takeOldChunkByBody,
 } from "./chunk-reuse";
@@ -37,6 +38,9 @@ import {
  * tokenize/chunk 로직이 바뀌면 올릴 것. meta와 불일치하면 전체 재색인을 강제한다.
  */
 export const INDEX_ALGO_VERSION = 2;
+
+/** 문단이 이만큼 넘는 노트는 「큰 노트」 — 색인 알림에 노트 안의 진행을 함께 보여 준다. */
+export const BIG_NOTE_CHUNKS = 40;
 
 /**
  * 자동 반영이 한 번에 살펴보는 노트 수 — 새로 생기거나 바뀐 노트가 이보다 많으면(동기화로 수백 개가
@@ -82,8 +86,10 @@ export interface IndexResult {
 	chunks: number;
 	/** 그중 글이 그대로라 옛 청크의 형태소 토큰·임베딩을 물려받은 수(분석·API 비용 0). */
 	reusedChunks: number;
-	/** 그중 태그만 바뀌어 임베딩은 물려받고 어휘 토큰만 다시 만든 수(API 비용 0). */
+	/** 그중 태그만 바뀌어 임베딩을 물려받은 수(API 비용 0). */
 	embeddingKept: number;
+	/** 그중 태그만 바뀌어 본문을 다시 분석하지 않고 태그 단어만 갈아 끼운 수(분석 0). */
+	tagSwapped: number;
 	/** 색인 DB에 실제로 바뀐 것이 있는지 — false면 호출자가 큰 index.db를 다시 쓰지 않아도 된다. */
 	changedDb: boolean;
 	/**
@@ -101,7 +107,14 @@ export interface IndexResult {
 }
 
 export interface IndexOptions {
-	onProgress?: (done: number, total: number) => void;
+	/**
+	 * big: 문단이 많은 노트(책 등)를 도는 중이면 그 노트 안의 진행 — 노트 수만 보이면 멈춘 것처럼 보인다.
+	 */
+	onProgress?: (
+		done: number,
+		total: number,
+		big?: { chunkDone: number; chunkTotal: number },
+	) => void;
 	/** true면 변경 감지 없이 전체 재색인(임베딩도 전량 재생성됨). */
 	force?: boolean;
 	/** 현재 보호 단어 지문 — 전체 재색인이면 모든 청크가 새 규칙으로 토큰화되므로 기록. */
@@ -137,6 +150,7 @@ function skippedResult(
 		chunks: 0,
 		reusedChunks: 0,
 		embeddingKept: 0,
+		tagSwapped: 0,
 		changedDb: false,
 		deferred: 0,
 		skipped,
@@ -257,7 +271,12 @@ export async function runIndex(
 				: null;
 			let own = 0;
 			for (const chunk of chunkBody(parsed.body)) {
-				if (old && takeOldChunk(old, chunk.heading, prefix + chunk.text) !== null) {
+				// 글이 그대로이거나 태그만 바뀐 문단은 분석 없이 물려받는다 — 일로 세지 않는다.
+				if (
+					old &&
+					(takeOldChunk(old, chunk.heading, prefix + chunk.text) !== null ||
+						takeOldChunkByBody(old, chunk.heading, chunk.text) !== null)
+				) {
 					continue;
 				}
 				own++;
@@ -288,6 +307,8 @@ export async function runIndex(
 			}
 		}
 	}
+	// 작은 노트부터 — 책 한 권 같은 아주 긴 노트가 앞에서 나머지 노트의 반영을 오래 막지 않게.
+	toIndex.sort((a, b) => a.size - b.size);
 	const total =
 		toIndex.length + (lexiconChanged ? unchangedRecs.length : 0);
 	let done = 0;
@@ -349,6 +370,7 @@ export async function runIndex(
 		let totalChunks = 0;
 		let reusedChunks = 0;
 		let embeddingKept = 0;
+		let tagSwapped = 0;
 		let lastChunkYield = performance.now();
 		for (let i = 0; i < toIndex.length; i++) {
 			const rec = toIndex[i];
@@ -398,6 +420,29 @@ export async function runIndex(
 			timings.chunkMs += performance.now() - t;
 
 			const tagPrefix = tagPrefixOf(parsed.tags);
+			// 태그 접두의 토큰 — 이 노트의 모든 문단이 같이 쓴다. 옛 접두의 토큰은 접두마다 한 번만 만든다.
+			const newTagTokens = old
+				? await tokenizeTagPrefix(tagPrefix.trim())
+				: [];
+			const oldTagTokens = new Map<string, string[]>();
+			const isBig = chunks.length >= BIG_NOTE_CHUNKS;
+			let chunkDone = 0;
+			// 문단 사이에 양보한다 — 분석기는 문단 하나에 0.1~0.5초라, 긴 노트 하나가 도는 동안 화면이 멈추지 않게.
+			// 큰 노트는 이때 노트 안의 진행도 알린다.
+			const tick = async (): Promise<void> => {
+				chunkDone++;
+				if (performance.now() - lastChunkYield <= 80) return;
+				if (isBig) {
+					options.onProgress?.(done, total, {
+						chunkDone,
+						chunkTotal: chunks.length,
+					});
+				}
+				const t0 = performance.now();
+				await new Promise((r) => setTimeout(r, 0));
+				timings.yieldMs += performance.now() - t0;
+				lastChunkYield = performance.now();
+			};
 
 			for (const chunk of chunks) {
 				const chunkText = tagPrefix + chunk.text;
@@ -414,21 +459,33 @@ export async function runIndex(
 				if (oldId !== null && copyChunkData(db, oldId, chunkId)) {
 					reusedChunks++;
 					totalChunks++;
+					await tick();
 					continue;
 				}
-				// 태그만 바뀐 문단 — 임베딩은 물려받고, 어휘 토큰은 아래에서 새 태그로 다시 만든다.
+				// 태그만 바뀐 문단 — 임베딩을 물려받고, 어휘 토큰은 태그 부분만 갈아 끼운다(본문은 다시 분석하지 않는다).
 				if (old && oldId === null) {
 					const sameBody = takeOldChunkByBody(old, chunk.heading, chunk.text);
-					if (sameBody !== null && copyEmbedding(db, sameBody, chunkId)) {
-						embeddingKept++;
+					if (sameBody !== null) {
+						if (copyEmbedding(db, sameBody, chunkId)) embeddingKept++;
+						const oldPrefix = old.prefixOf.get(sameBody) ?? "";
+						let oldTokens = oldTagTokens.get(oldPrefix);
+						if (!oldTokens) {
+							oldTokens = await tokenizeTagPrefix(oldPrefix);
+							oldTagTokens.set(oldPrefix, oldTokens);
+						}
+						if (swapTagTerms(db, sameBody, chunkId, oldTokens, newTagTokens)) {
+							tagSwapped++;
+							totalChunks++;
+							await tick();
+							continue;
+						}
 					}
 				}
 
 				t = performance.now();
 				// heading도 검색 대상에 포함 — 주제어가 제목에만 있는 노트 누락 방지.
-				const terms = await tokenize(
-					chunk.heading ? `${chunk.heading}\n${chunkText}` : chunkText,
-				);
+				// 본문과 태그 접두는 따로 분석한다(chunk-tokens.ts).
+				const terms = await tokenizeChunk(chunk.heading, chunkText);
 				const dt = performance.now() - t;
 				timings.morphemeMs += dt;
 				chunkMorphemeMs.push(dt);
@@ -448,14 +505,7 @@ export async function runIndex(
 				timings.insertTermMs += performance.now() - t;
 
 				totalChunks++;
-				// 분석기는 청크 하나에 0.1~0.5초 — 긴 노트를 통째로 고쳤을 때 화면이 몇 초씩 멈추지 않게
-				// 청크 사이에도 양보한다(노트 사이 양보만으로는 노트 하나가 도는 동안 입력이 막힌다).
-				if (performance.now() - lastChunkYield > 80) {
-					t = performance.now();
-					await new Promise((r) => setTimeout(r, 0));
-					timings.yieldMs += performance.now() - t;
-					lastChunkYield = performance.now();
-				}
+				await tick();
 			}
 			if (old) deleteChunksById(db, old.ids);
 
@@ -542,6 +592,7 @@ export async function runIndex(
 			chunks: totalChunks,
 			reusedChunks,
 			embeddingKept,
+			tagSwapped,
 			deferred,
 			changedDb:
 				full ||
@@ -703,7 +754,8 @@ export async function retokenizeAllChunks(
 				const nfc = input.normalize("NFC");
 				if (!terms || removed.some((t) => countOccurrences(nfc, t) > 0)) {
 					del.run([id]);
-					const toks = await tokenize(input);
+					// runIndex와 같은 방식(본문과 태그 접두를 따로)으로 분석해야 색인이 일치한다.
+					const toks = await tokenizeChunk(heading, text);
 					for (const t of toks) ins.run([id, t]);
 					addedTerms += toks.length;
 					reanalyzed++;

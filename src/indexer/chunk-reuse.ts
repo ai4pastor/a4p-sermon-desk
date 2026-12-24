@@ -19,6 +19,8 @@ export interface OldChunks {
 	byBody: Map<string, number[]>;
 	/** 이미 물려준 옛 청크 — 한 번 쓴 것은 다시 주지 않는다. */
 	used: Set<number>;
+	/** 옛 청크 id → 그 글의 태그 접두(`[태그: …]`, 없으면 ""). */
+	prefixOf: Map<number, string>;
 	ids: number[];
 }
 
@@ -29,6 +31,7 @@ export interface OldChunks {
 export function collectOldChunks(db: Database, notePath: string): OldChunks {
 	const byKey = new Map<string, number[]>();
 	const byBody = new Map<string, number[]>();
+	const prefixOf = new Map<number, string>();
 	const ids: number[] = [];
 	const push = (map: Map<string, number[]>, key: string, id: number) => {
 		const list = map.get(key);
@@ -48,12 +51,14 @@ export function collectOldChunks(db: Database, notePath: string): OldChunks {
 			];
 			ids.push(id);
 			push(byKey, chunkKey(heading, text), id);
-			push(byBody, chunkKey(heading, stripTagPrefix(text)), id);
+			const body = stripTagPrefix(text);
+			push(byBody, chunkKey(heading, body), id);
+			prefixOf.set(id, text.slice(0, text.length - body.length).trim());
 		}
 	} finally {
 		stmt.free();
 	}
-	return { byKey, byBody, used: new Set(), ids };
+	return { byKey, byBody, used: new Set(), prefixOf, ids };
 }
 
 function takeFrom(
@@ -93,6 +98,42 @@ export function takeOldChunkByBody(
 	body: string,
 ): number | null {
 	return takeFrom(old, old.byBody, chunkKey(heading, body));
+}
+
+/**
+ * 태그만 바뀐 문단의 어휘 토큰 — 옛 청크의 토큰을 옮긴 뒤 태그 부분만 갈아 끼운다(본문은 다시 분석하지 않는다).
+ * 옛 토큰에서 옛 태그 토큰을 하나씩 빼고 새 태그 토큰을 더한다. 옛 태그 토큰이 옛 토큰 안에 그대로 들어 있지
+ * 않으면(예전 방식으로 통째 분석해 다르게 쪼개진 경우) 아무것도 남기지 않고 false — 호출자가 새로 분석한다.
+ */
+export function swapTagTerms(
+	db: Database,
+	oldId: number,
+	newId: number,
+	oldTagTokens: readonly string[],
+	newTagTokens: readonly string[],
+): boolean {
+	db.run(
+		"INSERT INTO chunk_terms(chunk_id, term) SELECT ?, term FROM chunk_terms WHERE chunk_id = ? ORDER BY rowid",
+		[newId, oldId],
+	);
+	if (db.getRowsModified() === 0) return false;
+	for (const term of oldTagTokens) {
+		db.run(
+			"DELETE FROM chunk_terms WHERE rowid = (SELECT rowid FROM chunk_terms WHERE chunk_id = ? AND term = ? LIMIT 1)",
+			[newId, term],
+		);
+		if (db.getRowsModified() === 0) {
+			db.run("DELETE FROM chunk_terms WHERE chunk_id = ?", [newId]);
+			return false;
+		}
+	}
+	for (const term of newTagTokens) {
+		db.run("INSERT INTO chunk_terms(chunk_id, term) VALUES (?, ?)", [
+			newId,
+			term,
+		]);
+	}
+	return true;
 }
 
 /** 옛 청크의 임베딩만 새 청크로 복사한다. @returns 옮긴 임베딩이 있었으면 true. */
