@@ -1,6 +1,6 @@
 import type { Database } from "sql.js";
 import { vectorSearch } from "./vector";
-import { bm25Search } from "./bm25";
+import { bm25SearchDetailed } from "./bm25";
 import { EMBEDDING_MODEL } from "../embedder/openai";
 
 export interface HybridHit {
@@ -132,7 +132,8 @@ export function hybridSearch(
 	const allow = resolveWeight
 		? (notePath: string) => resolveWeight(notePath) > 0
 		: undefined;
-	const bm25Hits = bm25Search(db, uniqueTerms, candidateK, allow);
+	const bm25 = bm25SearchDetailed(db, uniqueTerms, candidateK, allow);
+	const bm25Hits = bm25.hits;
 	const vectorHits = queryEmbedding
 		? vectorSearch(db, queryEmbedding, EMBEDDING_MODEL, candidateK, allow)
 		: [];
@@ -209,7 +210,8 @@ export function hybridSearch(
 	const matchedMap = new Map<number, string[]>();
 	// 볼트에 아예 없는(df=0) 쿼리 토큰 수 — required 계산에서 제외해
 	// 미색인 신조어 하나 때문에 유효 결과가 전멸하는 것을 방지.
-	let effectiveTerms = uniqueTerms.length;
+	// (BM25가 tf를 집계하며 함께 센 값 — 같은 표를 다시 훑지 않는다.)
+	const effectiveTerms = bm25.matchedTerms;
 	if (uniqueTerms.length > 0) {
 		const termPlaceholders = uniqueTerms.map(() => "?").join(",");
 		const matchRes = db.exec(
@@ -232,12 +234,6 @@ export function hybridSearch(
 				list.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
 			}
 		}
-		const dfRes = db.exec(
-			`SELECT COUNT(DISTINCT term) FROM chunk_terms
-			 WHERE term IN (${termPlaceholders})`,
-			uniqueTerms,
-		);
-		effectiveTerms = dfRes[0] ? Number(dfRes[0].values[0][0]) : 0;
 	}
 	const required = Math.min(MIN_REQUIRED_MATCH, effectiveTerms);
 

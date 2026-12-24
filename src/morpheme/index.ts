@@ -76,21 +76,38 @@ let protectedTerms: readonly string[] = [];
 
 export function setProtectedTerms(terms: readonly string[]): void {
 	protectedTerms = terms;
+	recentTokens.clear();
 }
 
 export function getProtectedTerms(): readonly string[] {
 	return protectedTerms;
 }
 
+/**
+ * 방금 분석한 글 몇 개의 결과 — 검색 한 번이 같은 문단을 세 번 분석하던 것을 한 번으로 줄인다
+ * (의미 검색용 토큰 1번 + 태그 검색의 키 찾기·동의어 찾기 2번. 분석기는 문단 하나에 0.1~0.5초).
+ * 보호 단어가 바뀌면 비운다.
+ */
+const RECENT_TOKENS_MAX = 8;
+const recentTokens = new Map<string, string[]>();
+
 export async function tokenize(text: string): Promise<string[]> {
 	if (!text) return [];
 	// NFD(iCloud 등 외부 동기화) 텍스트가 섞여도 색인·쿼리 토큰이 일치하도록 통일.
 	const nfc = text.normalize("NFC");
+	const hit = recentTokens.get(nfc);
+	if (hit) return hit.slice();
 	const base = hasHangul(nfc)
 		? await tokenizeKorean(nfc)
 		: tokenizeNaive(nfc);
 	// garu가 쪼개거나 떨어뜨린 보호 단어를 보충(색인·쿼리 공통 → 토큰 일치).
-	return topUpProtected(base, nfc, protectedTerms);
+	const out = topUpProtected(base, nfc, protectedTerms);
+	recentTokens.set(nfc, out);
+	if (recentTokens.size > RECENT_TOKENS_MAX) {
+		const oldest = recentTokens.keys().next().value;
+		if (oldest !== undefined) recentTokens.delete(oldest);
+	}
+	return out.slice();
 }
 
 export function isStopword(token: string): boolean {

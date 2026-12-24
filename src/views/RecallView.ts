@@ -55,6 +55,7 @@ import {
 	embedTexts,
 	EMBEDDING_MODEL,
 	MissingApiKeyError,
+	MAX_EMBED_INPUT_CHARS,
 } from "../embedder/openai";
 import { renderHitList, unmountHitList } from "./HitList";
 import { renderChatPanel, unmountChatPanel } from "./ChatPanel";
@@ -1416,11 +1417,19 @@ export class RecallView extends ItemView {
 		}
 		if (!tokens) {
 			await preloadMorpheme();
-			tokens = await tokenize(text);
+			// 노트 전체를 선택한 것처럼 아주 긴 글은 앞부분만 분석한다 — 분석기가 몇 초씩 화면을 멈추지 않게
+			// (검색어 단어는 어차피 앞에서부터 정해진 수만 쓴다).
+			tokens = await tokenize(
+				text.length > MAX_EMBED_INPUT_CHARS
+					? text.slice(0, MAX_EMBED_INPUT_CHARS)
+					: text,
+			);
 		}
 		if (apiKey && !embedding) {
 			try {
-				const vecs = await embedTexts([text], apiKey);
+				const vecs = await embedTexts([text], apiKey, {
+					interactive: true,
+				});
 				embedding = vecs[0] ?? null;
 			} catch (e) {
 				console.warn(

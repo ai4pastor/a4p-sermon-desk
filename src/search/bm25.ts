@@ -73,37 +73,45 @@ export function bm25Search(
 	topK: number,
 	allow?: (notePath: string) => boolean,
 ): BM25Hit[] {
+	return bm25SearchDetailed(db, queryTerms, topK, allow).hits;
+}
+
+/**
+ * bm25Search + 색인에 실제로 있는(df>0) 쿼리 단어 수.
+ * df는 tf 집계 결과(청크·단어 쌍)에서 함께 센다 — 예전에는 단어마다 COUNT(DISTINCT)로 chunk_terms를
+ * 한 번 더 훑어, 청크 3만 개에서 그것만 0.2~0.6초였다.
+ */
+export function bm25SearchDetailed(
+	db: Database,
+	queryTerms: string[],
+	topK: number,
+	allow?: (notePath: string) => boolean,
+): { hits: BM25Hit[]; matchedTerms: number } {
 	const uniqueTerms = Array.from(new Set(queryTerms.filter((t) => t.length > 0)));
-	if (uniqueTerms.length === 0) return [];
+	if (uniqueTerms.length === 0) return { hits: [], matchedTerms: 0 };
 
 	const fp = chunksFingerprint(db);
 	if (!statsCache || statsCache.fp !== fp) {
 		statsCache = { fp, stats: loadStats(db) };
 	}
 	const { N, avgdl, dlMap, notePath } = statsCache.stats;
-	if (N === 0 || avgdl === 0) return [];
-
-	const dfMap = new Map<string, number>();
-	const dfStmt = db.prepare(
-		"SELECT COUNT(DISTINCT chunk_id) FROM chunk_terms WHERE term = ?",
-	);
-	try {
-		for (const term of uniqueTerms) {
-			dfStmt.bind([term]);
-			let df = 0;
-			if (dfStmt.step()) df = Number(dfStmt.get()[0]);
-			dfMap.set(term, df);
-			dfStmt.reset();
-		}
-	} finally {
-		dfStmt.free();
-	}
+	if (N === 0 || avgdl === 0) return { hits: [], matchedTerms: 0 };
 
 	const placeholders = uniqueTerms.map(() => "?").join(",");
 	const tfRes = db.exec(
 		`SELECT chunk_id, term, COUNT(*) FROM chunk_terms WHERE term IN (${placeholders}) GROUP BY chunk_id, term`,
 		uniqueTerms,
 	);
+
+	// df = 그 단어가 든 청크 수 = 결과에서 그 단어의 행 수(행은 청크·단어 쌍마다 하나).
+	// idf는 allow로 거르기 전의 전 청크 기준이라 프로파일을 바꿔도 같다.
+	const dfMap = new Map<string, number>();
+	if (tfRes[0]) {
+		for (const row of tfRes[0].values) {
+			const term = row[1] as string;
+			dfMap.set(term, (dfMap.get(term) ?? 0) + 1);
+		}
+	}
 
 	const scoreMap = new Map<number, number>();
 	if (tfRes[0]) {
@@ -122,8 +130,9 @@ export function bm25Search(
 		}
 	}
 
-	return Array.from(scoreMap.entries())
+	const hits = Array.from(scoreMap.entries())
 		.sort((a, b) => b[1] - a[1])
 		.slice(0, topK)
 		.map(([chunkId, score]) => ({ chunkId, score }));
+	return { hits, matchedTerms: dfMap.size };
 }
